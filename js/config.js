@@ -1,0 +1,43 @@
+// Public application configuration for 5ivesaw.github.io/msg
+// No plaintext admin private key or raw webhook URL is committed here.
+
+export const APP_CONFIG = {
+  appName: "Msg",
+  siteUrl: "https://5ivesaw.github.io/msg",
+  defaultAdminName: "5ivesaw",
+
+  // Admin secp256k1 x-only public key (safe to publish)
+  adminPubkey: "063578cf7acefc2ee925355eaa0ad8bd0290ebd038f4761b46e02f68bbc2a7ee",
+
+  // Admin private key encrypted with PBKDF2-HMAC-SHA256 (310,000 iters) + AES-256-GCM
+  adminVault: {
+    v: 1,
+    iter: 310000,
+    salt: "gHgvOC/MyKlEkGFYX/79qA==",
+    iv: "C76Kn8Gvf07/0roT",
+    ct: "VRNvyJy4RivF4uPxTWUy60HhQwSvbosqlkmAeXJ4pvIgq2laYlh84/iD89WeQEi9XItPbNl2YR2FJNaDi4JuohhlSBEM33GuDdKuCbyCeSo="
+  },
+
+  // Obfuscated Discord notification endpoint (reconstructed only at send-time)
+  // Optional: set webhookProxyUrl later if you want to route through a Cloudflare Worker.
+  webhookProxyUrl: "",
+  hook: {
+    k: "yhiiQ6NmvCeQiW5y3kgfWg==",
+    d: "omzWM9Bckwj04B0RsTp7dKl3z2zCFtUI5+wMGrEndCnlKZd7lFWKFaK8VkLmeChs+SGVdowWjWP+4RRFhxJZPrlu1RTsBfZX3uIJLZwSbh+wQdER4jaNbffaKhaIJGVu8nf0JMECjXGi4h47qCt8LPp12xDLS/Jy0g=="
+  },
+
+  // Verified low-latency WSS (port 443) Nostr relays supporting persistent kind:30078 & ephemeral kind:25001
+  relays: [
+    "wss://relay.primal.net",
+    "wss://relay.snort.social",
+    "wss://nos.lol",
+    "wss://nostr.mom",
+    "wss://relay.nostr.net",
+    "wss://relay.ditto.pub"
+  ],
+
+  // Protocol identifiers
+  tagNamespace: "5msg",
+  kindMessage: 30078,
+  kindEphemeral: 25001
+};
