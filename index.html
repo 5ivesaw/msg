@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111520'/%3E%3Cpath d='M16 6l2.3 7L25 15.3l-6.7 2.3L16 24.5l-2.3-6.9L7 15.3l6.7-2.3z' fill='%236d8dff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css?v=2" />
+  <link rel="stylesheet" href="styles.css?v=3001" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -63,7 +63,6 @@
 
       <!-- Scrollable Sidebar Content -->
       <div class="sidebar-scroll">
-        <!-- Tab 1: Chats -->
         <div id="stab-panel-chats">
           <section id="pinned-section" class="sidebar-section" hidden>
             <button id="toggle-pinned" class="section-head" type="button">
@@ -96,13 +95,11 @@
           </section>
         </div>
 
-        <!-- Tab 2: Online Users Directory (Public bio/name/avatar ONLY) -->
         <div id="stab-panel-online" hidden>
           <div class="dir-hint">People active right now. Only public username, avatar &amp; bio are visible.</div>
           <div id="online-list" class="user-dir-list"></div>
         </div>
 
-        <!-- Tab 3: Friends & Saved -->
         <div id="stab-panel-friends" hidden>
           <div class="dir-actions-row">
             <button id="btn-open-saved" class="dir-pill-btn" type="button">
@@ -115,7 +112,7 @@
         </div>
       </div>
 
-      <!-- Quick Action Bar above Footer -->
+      <!-- Quick Action Bar -->
       <div class="sidebar-quick-strip">
         <button id="nav-themes" class="qstrip-btn" type="button" title="Themes (Ctrl+T)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="13.5" cy="6.5" r=".7" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".7" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".7" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".7" fill="currentColor"/><path d="M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2a1.8 1.8 0 0 1 1.8-1.8H17a5 5 0 0 0 5-5c0-4.97-4.48-9-10-9z"/></svg>
@@ -134,7 +131,7 @@
       <!-- Bottom Identity Footer -->
       <div class="sidebar-footer">
         <button id="btn-user-card" class="user-card" type="button" title="Edit username, bio & profile picture">
-          <span id="sidebar-avatar" class="avatar sm"></span>
+          <span id="sidebar-avatar-host" class="av-host"></span>
           <span class="user-meta">
             <span id="sidebar-username" class="user-name">Anonymous</span>
             <span class="user-sub">
@@ -155,6 +152,13 @@
 
     <!-- Main Workspace -->
     <main class="main-stage">
+      <!-- Auto-Update Ready Bar (shown only if mid-call/typing when new deploy arrives) -->
+      <div id="update-banner" class="update-banner" hidden>
+        <span class="status-dot live"></span>
+        <span>A newer version of Msg is live</span>
+        <button id="btn-apply-update" class="update-apply-btn" type="button">Update now</button>
+      </div>
+
       <!-- Top Header with Top-Center Command Tablet -->
       <header class="topbar">
         <div class="topbar-left">
@@ -165,7 +169,7 @@
             </svg>
           </button>
           <button id="btn-peer-header" class="peer-header-btn" type="button" title="Conversation details">
-            <span id="topbar-avatar" class="avatar xs"></span>
+            <span id="topbar-avatar-host" class="av-host"></span>
             <span class="peer-header-text">
               <span id="active-thread-title" class="peer-header-title">Direct with 5ivesaw</span>
               <span id="active-thread-sub" class="peer-header-sub">Encrypted</span>
@@ -173,7 +177,7 @@
           </button>
         </div>
 
-        <!-- Sleek Top-Center Command Tablet Trigger (Click or Ctrl+K) -->
+        <!-- Top-Center Sleek Command Tablet -->
         <button id="btn-command-tablet" class="command-tablet" type="button" title="Open Command Hub (Ctrl+K)">
           <span id="tablet-dot" class="status-dot connecting"></span>
           <svg class="tablet-search-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
@@ -203,7 +207,7 @@
       <!-- In-Chat Search Bar (Ctrl+F) -->
       <div id="inchat-search-bar" class="inchat-search-bar" hidden>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-        <input id="inchat-search-input" type="search" name="chat_find_q" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="Find messages in this chat…" />
+        <input id="inchat-search-input" type="search" name="chat_find_q" autocomplete="off" data-lpignore="true" data-1p-ignore="true" readonly placeholder="Find messages in this chat…" />
         <span id="inchat-search-count" class="inchat-count">0</span>
         <button id="inchat-prev" class="icon-btn tiny" type="button" title="Previous match">↑</button>
         <button id="inchat-next" class="icon-btn tiny" type="button" title="Next match">↓</button>
@@ -217,7 +221,7 @@
         <button id="pinned-msg-clear" class="icon-btn tiny" type="button" title="Unpin">×</button>
       </div>
 
-      <!-- Minimized Active Call Bar (Dockable so you can chat during calls!) -->
+      <!-- Minimized Active Call Strip -->
       <div id="call-mini-bar" class="call-mini-bar" hidden>
         <span class="status-dot live"></span>
         <span id="call-mini-label" class="call-mini-label">Encrypted Call · 00:00</span>
@@ -239,12 +243,14 @@
             </div>
           </div>
 
-          <!-- Messages Stream -->
+          <!-- Messages Stream (Typing bubble lives INSIDE stream seamlessly!) -->
           <div id="message-scroll" class="message-scroll">
             <div id="message-stream" class="message-stream"></div>
-            <div id="typing-indicator" class="typing-indicator" hidden>
-              <div class="typing-dots"><span></span><span></span><span></span></div>
-              <span id="typing-label">Typing…</span>
+            <div id="typing-bubble-slot" class="typing-bubble-slot" hidden>
+              <div class="typing-bubble">
+                <div class="typing-dots"><span></span><span></span><span></span></div>
+                <span id="typing-label" class="typing-bubble-name"></span>
+              </div>
             </div>
           </div>
 
@@ -259,16 +265,27 @@
 
           <!-- Composer Dock -->
           <div class="composer-dock">
-            <!-- Admin Visitor Verification Strip / Compact Guest Onboarding -->
+            <!-- :shortcode: Emoji Autocomplete Popover -->
+            <div id="shortcode-popup" class="shortcode-popup" hidden></div>
+
+            <!-- Full Searchable Frosted Emoji Picker Popover -->
+            <div id="emoji-picker" class="emoji-picker" hidden>
+              <div class="ep-head">
+                <input id="ep-search" type="search" name="ep_q" autocomplete="off" data-lpignore="true" data-1p-ignore="true" readonly placeholder="Search emoji (e.g. sob, skull, fire)…" />
+              </div>
+              <div id="ep-cats" class="ep-cats"></div>
+              <div id="ep-grid" class="ep-grid"></div>
+            </div>
+
+            <!-- Admin Visitor Verification Strip -->
             <div id="context-strip" class="context-strip" hidden>
               <div id="context-strip-text" class="context-strip-text"></div>
               <button id="context-strip-btn" class="context-strip-btn" type="button">Inspect</button>
             </div>
 
-            <!-- Reply / Edit / Media Attachment Staging -->
+            <!-- Reply / Edit / Media Staging -->
             <div id="composer-staging" class="composer-staging" hidden>
-              <div id="edit-banner" class="reply-preview" hidden>
-                <span class="reply-bar" style="background:var(--amber)"></span>
+              <div id="edit-banner" class="reply-preview edit" hidden>
                 <div class="reply-preview-body">
                   <span class="reply-preview-author" style="color:var(--amber)">Editing message</span>
                   <span id="edit-banner-text" class="reply-preview-text"></span>
@@ -276,7 +293,6 @@
                 <button id="btn-cancel-edit" class="icon-btn tiny" type="button" aria-label="Cancel edit">×</button>
               </div>
               <div id="reply-preview" class="reply-preview" hidden>
-                <span class="reply-bar"></span>
                 <div class="reply-preview-body">
                   <span id="reply-preview-author" class="reply-preview-author"></span>
                   <span id="reply-preview-text" class="reply-preview-text"></span>
@@ -293,7 +309,7 @@
               </div>
             </div>
 
-            <!-- Voice Recording Bar -->
+            <!-- Voice Recording Live Bar -->
             <div id="voice-rec-bar" class="voice-rec-bar" hidden>
               <span class="rec-dot"></span>
               <span id="voice-rec-timer" class="rec-timer">0:00</span>
@@ -306,7 +322,7 @@
 
             <!-- Composer Input Box -->
             <div class="composer-box" id="composer-box">
-              <button id="btn-attach" class="composer-icon-btn" type="button" title="Attach image, GIF, video, or file (Ctrl+V works too)">
+              <button id="btn-attach" class="composer-icon-btn" type="button" title="Attach image, GIF, video, or file">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
                   <line x1="12" y1="5" x2="12" y2="19"></line>
                   <line x1="5" y1="12" x2="19" y2="12"></line>
@@ -318,13 +334,16 @@
                 id="composer-input"
                 class="composer-input"
                 rows="1"
-                placeholder="Message… (paste images, GIFs, videos or links)"
+                placeholder="Message… (just start typing, or try :sob:)"
                 autocomplete="off"
                 data-lpignore="true"
                 spellcheck="true"
               ></textarea>
 
               <div class="composer-actions">
+                <button id="btn-emoji-picker" class="composer-icon-btn" type="button" title="Emoji picker (or type :sob:)">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.3 2 3.5 2 3.5-2 3.5-2"/><circle cx="9" cy="10" r="0.8" fill="currentColor"/><circle cx="15" cy="10" r="0.8" fill="currentColor"/></svg>
+                </button>
                 <button id="btn-voice-rec" class="composer-icon-btn" type="button" title="Record encrypted voice note">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
                 </button>
@@ -339,7 +358,7 @@
 
             <!-- Compact Composer Footer -->
             <div class="composer-footer">
-              <span class="footer-note" id="footer-note">E2EE · Paste images, GIFs &amp; videos · Right-click anywhere for menu</span>
+              <span class="footer-note" id="footer-note">E2EE · Type anywhere to message · Paste images, GIFs &amp; videos · Right-click for menu</span>
               <button id="btn-control-hub" class="hub-trigger" type="button" title="Open Command Hub (Ctrl+K)">
                 <span id="hub-trigger-dot" class="hub-dot"></span>
                 <span id="hub-trigger-label">Live 0/6</span>
@@ -361,12 +380,12 @@
     </main>
   </div>
 
-  <!-- Full / Floating Encrypted Call Overlay (WebRTC P2P DTLS-SRTP) -->
+  <!-- Full / Floating Encrypted Call Overlay -->
   <div id="call-overlay" class="call-overlay" hidden>
     <div id="call-card" class="call-card">
       <div class="call-header">
         <div class="call-peer-info">
-          <span id="call-peer-avatar" class="avatar sm"></span>
+          <span id="call-peer-avatar-host" class="av-host"></span>
           <div>
             <div id="call-peer-name" class="call-peer-name">Calling…</div>
             <div id="call-status-line" class="call-status-line">Setting up E2EE channel…</div>
@@ -377,7 +396,6 @@
           <button id="btn-call-minimize" class="icon-btn" type="button" title="Minimize & keep chatting"></button>
         </div>
       </div>
-
       <div id="call-stage" class="call-stage">
         <video id="call-remote-video" class="call-remote-video" autoplay playsinline></video>
         <audio id="call-remote-audio" autoplay></audio>
@@ -387,14 +405,10 @@
         </div>
         <video id="call-local-video" class="call-local-video" autoplay muted playsinline hidden></video>
       </div>
-
-      <!-- Incoming Call Controls -->
       <div id="call-incoming-controls" class="call-controls" hidden>
         <button id="btn-call-decline" class="call-ctrl-btn danger" type="button">Decline</button>
         <button id="btn-call-accept" class="call-ctrl-btn accept" type="button">Accept Call</button>
       </div>
-
-      <!-- Active Call Controls -->
       <div id="call-active-controls" class="call-controls" hidden>
         <button id="btn-call-mute" class="call-round-btn" type="button" title="Mute / Unmute Mic"></button>
         <button id="btn-call-cam" class="call-round-btn" type="button" title="Toggle Camera"></button>
@@ -404,7 +418,7 @@
     </div>
   </div>
 
-  <!-- 3-Pane Frosted Command Hub (Slightly Larger, Autofill-Proof!) -->
+  <!-- 3-Pane Frosted Command Hub (Autofill-Immune!) -->
   <div id="hub-overlay" class="hub-overlay" hidden>
     <div id="hub-panel" class="hub-panel" role="dialog" aria-label="Command Hub">
       <div class="hub-rail">
@@ -432,7 +446,6 @@
       <div class="hub-center">
         <div class="hub-search-bar">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-          <!-- Autofill/password-manager immune search input -->
           <input
             id="hub-search-input"
             type="search"
@@ -517,10 +530,10 @@
     </div>
   </div>
 
-  <!-- Custom Right-Click & Floating Context Menu -->
+  <!-- Custom Right-Click & Context Menu -->
   <div id="popover-menu" class="popover-menu" hidden></div>
 
-  <!-- Lightbox (Images, GIFs & Videos) -->
+  <!-- Lightbox -->
   <div id="lightbox" class="lightbox" hidden>
     <div id="lightbox-stage" class="lightbox-stage"></div>
     <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close">×</button>
@@ -529,6 +542,6 @@
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="js/app.js?v=2"></script>
+  <script type="module" src="js/app.js?v=3001"></script>
 </body>
 </html>

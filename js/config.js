@@ -3,6 +3,8 @@
 
 export const APP_CONFIG = {
   appName: "Msg",
+  version: "3.0.0",
+  build: 3001,
   siteUrl: "https://5ivesaw.github.io/msg",
   defaultAdminName: "5ivesaw",
 
@@ -53,5 +55,5 @@ export const APP_CONFIG = {
   accountTag: "5msg-acct",
   kindMessage: 30078,
   kindEphemeral: 25001,
-  maxMediaBytes: 15 * 1024 * 1024 // 15 MB encrypted media cap
+  maxMediaBytes: 15 * 1024 * 1024
 };

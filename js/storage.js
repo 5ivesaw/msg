@@ -8,7 +8,8 @@ const KEYS = {
   adminRemember: "5msg_admin_session_v1",
   prefs: "5msg_prefs_v2",
   threadMeta: "5msg_thread_meta_v2",
-  cache: "5msg_cache_v2"
+  cache: "5msg_cache_v2",
+  orderSeq: "5msg_order_v3"
 };
 
 export const THEMES = [
@@ -239,6 +240,22 @@ export function saveMessageCache(obj) {
   try {
     const str = JSON.stringify(obj);
     if (str.length < 2_500_000) localStorage.setItem(KEYS.cache, str);
+  } catch {}
+}
+
+export function loadOrderSeqMap() {
+  try {
+    const raw = localStorage.getItem(KEYS.orderSeq);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveOrderSeqMap(mapObj) {
+  try {
+    const str = JSON.stringify(mapObj);
+    if (str.length < 800_000) localStorage.setItem(KEYS.orderSeq, str);
   } catch {}
 }
 
