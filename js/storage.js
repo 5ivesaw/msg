@@ -1,16 +1,57 @@
 // Local session persistence, portable accounts, friends, saved messages, themes, and image compression
 
-import { generateKeypair, randomId } from "./crypto.js?v=3004";
+import { generateKeypair, randomId } from "./crypto.js?v=3005";
 
 const KEYS = {
   guest: "5msg_guest_v2",
   legacyGuest: "5msg_guest_v1",
   adminRemember: "5msg_admin_session_v1",
   prefs: "5msg_prefs_v2",
+  legacyPrefs: "5msg_prefs_v1",
   threadMeta: "5msg_thread_meta_v2",
   cache: "5msg_cache_v2",
-  orderSeq: "5msg_order_v3"
+  orderSeq: "5msg_order_v3",
+  customStickers: "5msg_stickers_v1"
 };
+
+function readUiCookie() {
+  try {
+    const match = document.cookie.match(/(?:^|;\s*)5msg_ui=([^;]+)/);
+    return match ? JSON.parse(decodeURIComponent(match[1])) : null;
+  } catch { return null; }
+}
+
+function writeUiCookie(prefs) {
+  try {
+    const slim = {
+      theme: prefs.theme || "obsidian",
+      density: prefs.density || "bubbles",
+      sound: prefs.sound || "chime",
+      privacyBlur: !!prefs.privacyBlur,
+      stealthTitle: !!prefs.stealthTitle,
+      enterToSend: prefs.enterToSend !== false,
+      notifyDiscord: prefs.notifyDiscord !== false,
+      silentDefault: !!prefs.silentDefault,
+      invisible: !!prefs.invisible,
+      sidebarCollapsed: !!prefs.sidebarCollapsed,
+      prefsUpdatedAt: prefs.prefsUpdatedAt || Date.now()
+    };
+    document.cookie = `5msg_ui=${encodeURIComponent(JSON.stringify(slim))}; max-age=31536000; path=/; SameSite=Lax`;
+  } catch {}
+}
+
+export function loadCustomStickers() {
+  try {
+    const raw = localStorage.getItem(KEYS.customStickers);
+    return raw ? JSON.parse(raw) : [];
+  } catch { return []; }
+}
+
+export function saveCustomStickers(list) {
+  try {
+    localStorage.setItem(KEYS.customStickers, JSON.stringify((list || []).slice(0, 24)));
+  } catch {}
+}
 
 export const THEMES = [
   { id: "obsidian", name: "Obsidian Mist", sub: "Default · Slate glass", swatch: "#6d8dff" },
@@ -166,11 +207,13 @@ export function loadPrefs() {
     sound: "chime",
     notifyDiscord: true,
     enterToSend: true,
+    silentDefault: false, // LINE Labs: default to silent messages
     stealthTitle: false,
     privacyBlur: false,
     invisible: false,
     sidebarCollapsed: false,
     railCollapsed: false,
+    prefsUpdatedAt: 0,
     adminName: "5ivesaw",
     adminBio: "Owner · Direct E2EE",
     adminAvatarType: "monogram",
@@ -180,34 +223,61 @@ export function loadPrefs() {
     adminAvatarData: "",
     adminFriends: {}
   };
+  let lsParsed = null;
   try {
-    const raw = localStorage.getItem(KEYS.prefs);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw);
-    if (!THEMES.some((t) => t.id === parsed.theme)) parsed.theme = "obsidian";
-    return { ...defaults, ...parsed };
-  } catch {
-    return defaults;
+    const raw = localStorage.getItem(KEYS.prefs) || localStorage.getItem(KEYS.legacyPrefs);
+    if (raw) lsParsed = JSON.parse(raw);
+  } catch {}
+  const ckParsed = readUiCookie();
+  // Merge cookie backup + localStorage (newest timestamp wins if both exist!)
+  let merged = { ...defaults };
+  if (ckParsed && lsParsed) {
+    const useCookie = (ckParsed.prefsUpdatedAt || 0) > (lsParsed.prefsUpdatedAt || 0);
+    merged = useCookie ? { ...defaults, ...lsParsed, ...ckParsed } : { ...defaults, ...ckParsed, ...lsParsed };
+  } else if (lsParsed) {
+    merged = { ...defaults, ...lsParsed };
+  } else if (ckParsed) {
+    merged = { ...defaults, ...ckParsed };
   }
+  if (!THEMES.some((t) => t.id === merged.theme)) merged.theme = "obsidian";
+  return merged;
 }
 
 export function savePrefs(prefs) {
-  try { localStorage.setItem(KEYS.prefs, JSON.stringify(prefs)); } catch {}
+  prefs.prefsUpdatedAt = Date.now();
+  writeUiCookie(prefs);
+  const str = JSON.stringify(prefs);
+  try {
+    localStorage.setItem(KEYS.prefs, str);
+  } catch {
+    // QuotaExceededError recovery: evict heavy message cache first so user settings NEVER fail to save!
+    try {
+      localStorage.removeItem(KEYS.cache);
+      localStorage.setItem(KEYS.prefs, str);
+    } catch {}
+  }
 }
 
 export function loadThreadMeta() {
+  const empty = { pinned: {}, pinnedMsgs: {}, titles: {}, muted: {}, hidden: {}, deletedForMe: {}, lastRead: {} };
   try {
     const raw = localStorage.getItem(KEYS.threadMeta);
-    return raw
-      ? { pinned: {}, pinnedMsgs: {}, titles: {}, muted: {}, hidden: {}, lastRead: {}, ...JSON.parse(raw) }
-      : { pinned: {}, pinnedMsgs: {}, titles: {}, muted: {}, hidden: {}, lastRead: {} };
+    return raw ? { ...empty, ...JSON.parse(raw) } : empty;
   } catch {
-    return { pinned: {}, pinnedMsgs: {}, titles: {}, muted: {}, hidden: {}, lastRead: {} };
+    return empty;
   }
 }
 
 export function saveThreadMeta(meta) {
-  try { localStorage.setItem(KEYS.threadMeta, JSON.stringify(meta)); } catch {}
+  const str = JSON.stringify(meta);
+  try {
+    localStorage.setItem(KEYS.threadMeta, str);
+  } catch {
+    try {
+      localStorage.removeItem(KEYS.cache);
+      localStorage.setItem(KEYS.threadMeta, str);
+    } catch {}
+  }
 }
 
 export function loadRememberedAdmin() {
@@ -239,8 +309,18 @@ export function loadMessageCache() {
 
 export function saveMessageCache(obj) {
   try {
-    const str = JSON.stringify(obj);
-    if (str.length < 2_500_000) localStorage.setItem(KEYS.cache, str);
+    // Strip heavy inline base64 blobs from local cache (encrypted Blossom URLs stay cached cleanly!)
+    const light = {};
+    for (const [k, list] of Object.entries(obj || {})) {
+      light[k] = list.map((m) => {
+        if (m.media?.inlineData && m.media.inlineData.length > 24000) {
+          return { ...m, media: { ...m.media, inlineData: undefined } };
+        }
+        return m;
+      });
+    }
+    const str = JSON.stringify(light);
+    if (str.length < 1_500_000) localStorage.setItem(KEYS.cache, str);
   } catch {}
 }
 

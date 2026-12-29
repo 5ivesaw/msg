@@ -2,8 +2,8 @@
 // Signaling runs exclusively over AES-256-GCM encrypted ephemeral kind:25001 events.
 // Media runs directly P2P over mandatory DTLS-SRTP with a verifiable cryptographic SAS code.
 
-import { APP_CONFIG } from "./config.js?v=3004";
-import { computeCallSAS, randomId } from "./crypto.js?v=3004";
+import { APP_CONFIG } from "./config.js?v=3005";
+import { computeCallSAS, randomId } from "./crypto.js?v=3005";
 
 function extractDtlsFingerprint(sdp = "") {
   const m = sdp.match(/a=fingerprint:[^\r\n]+/i);
