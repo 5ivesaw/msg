@@ -1,13 +1,14 @@
-// Local session persistence, preferences, themes, and adaptive canvas image compression
+// Local session persistence, portable accounts, friends, saved messages, themes, and image compression
 
 import { generateKeypair, randomId } from "./crypto.js";
 
 const KEYS = {
-  guest: "5msg_guest_v1",
+  guest: "5msg_guest_v2",
+  legacyGuest: "5msg_guest_v1",
   adminRemember: "5msg_admin_session_v1",
-  prefs: "5msg_prefs_v1",
-  threadMeta: "5msg_thread_meta_v1",
-  cache: "5msg_cache_v1"
+  prefs: "5msg_prefs_v2",
+  threadMeta: "5msg_thread_meta_v2",
+  cache: "5msg_cache_v2"
 };
 
 export const THEMES = [
@@ -41,10 +42,25 @@ export function randomGuestAlias() {
 
 export function loadGuestSession() {
   try {
-    const raw = localStorage.getItem(KEYS.guest);
+    const raw = localStorage.getItem(KEYS.guest) || localStorage.getItem(KEYS.legacyGuest);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed?.sk && parsed?.pk) return parsed;
+      if (parsed?.sk && parsed?.pk) {
+        const upgraded = {
+          accountType: "anon", // "anon" | "account"
+          accountUsername: "",
+          bio: "",
+          friends: {},         // pk -> { pk, name, addedAt }
+          savedMessages: [],   // [{ id, threadKey, author, text, ts, savedAt }]
+          dmPeers: [],         // [pk, ...]
+          ...parsed
+        };
+        if (!Array.isArray(upgraded.threads) || !upgraded.threads.length) {
+          upgraded.threads = [{ id: "t-" + randomId(8), title: "Direct with 5ivesaw", createdAt: Date.now() }];
+        }
+        if (!upgraded.activeThreadId) upgraded.activeThreadId = upgraded.threads[0].id;
+        return upgraded;
+      }
     }
   } catch {}
 
@@ -53,15 +69,21 @@ export function loadGuestSession() {
   const session = {
     sk: kp.sk,
     pk: kp.pk,
+    accountType: "anon",
+    accountUsername: "",
     name: "",
+    bio: "",
     defaultAlias: randomGuestAlias(),
-    avatarType: "monogram", // "monogram" | "emoji" | "url" | "upload"
+    avatarType: "monogram",
     avatarColor: color,
     avatarEmoji: "",
     avatarUrl: "",
     avatarData: "",
     customized: false,
     resumeCode: "",
+    friends: {},
+    savedMessages: [],
+    dmPeers: [],
     threads: [
       { id: "t-" + randomId(8), title: "New conversation", createdAt: Date.now() }
     ],
@@ -79,6 +101,7 @@ export function saveGuestSession(session) {
 export function wipeGuestSession() {
   try {
     localStorage.removeItem(KEYS.guest);
+    localStorage.removeItem(KEYS.legacyGuest);
     localStorage.removeItem(KEYS.cache);
     sessionStorage.clear();
   } catch {}
@@ -138,18 +161,22 @@ export function colorFromString(str) {
 export function loadPrefs() {
   const defaults = {
     theme: "obsidian",
+    density: "bubbles",   // "bubbles" | "compact"
     sound: "chime",
     notifyDiscord: true,
     enterToSend: true,
     stealthTitle: false,
+    invisible: false,
     sidebarCollapsed: false,
     railCollapsed: false,
     adminName: "5ivesaw",
+    adminBio: "Owner · Direct E2EE",
     adminAvatarType: "monogram",
     adminAvatarColor: "#6d8dff",
     adminAvatarEmoji: "",
     adminAvatarUrl: "",
-    adminAvatarData: ""
+    adminAvatarData: "",
+    adminFriends: {}
   };
   try {
     const raw = localStorage.getItem(KEYS.prefs);
@@ -169,9 +196,11 @@ export function savePrefs(prefs) {
 export function loadThreadMeta() {
   try {
     const raw = localStorage.getItem(KEYS.threadMeta);
-    return raw ? JSON.parse(raw) : { pinned: {}, titles: {}, muted: {}, hidden: {}, lastRead: {} };
+    return raw
+      ? { pinned: {}, pinnedMsgs: {}, titles: {}, muted: {}, hidden: {}, lastRead: {}, ...JSON.parse(raw) }
+      : { pinned: {}, pinnedMsgs: {}, titles: {}, muted: {}, hidden: {}, lastRead: {} };
   } catch {
-    return { pinned: {}, titles: {}, muted: {}, hidden: {}, lastRead: {} };
+    return { pinned: {}, pinnedMsgs: {}, titles: {}, muted: {}, hidden: {}, lastRead: {} };
   }
 }
 
@@ -213,8 +242,8 @@ export function saveMessageCache(obj) {
   } catch {}
 }
 
-// Adaptive image compression using offscreen canvas (fast E2EE relay sync)
-export async function compressImageFile(file, { maxDim = 960, maxBytes = 44000, square = false } = {}) {
+// Adaptive image compression using offscreen canvas (preserves GIFs by bypassing canvas!)
+export async function compressImageFile(file, { maxDim = 1100, maxBytes = 42000, square = false } = {}) {
   const bitmap = await createImageBitmap(file);
   const w = bitmap.width;
   const h = bitmap.height;
@@ -228,10 +257,8 @@ export async function compressImageFile(file, { maxDim = 960, maxBytes = 44000, 
       canvas.width = size;
       canvas.height = size;
       const side = Math.min(w, h);
-      const sx = (w - side) / 2;
-      const sy = (h - side) / 2;
       ctx.clearRect(0, 0, size, size);
-      ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, size, size);
+      ctx.drawImage(bitmap, (w - side) / 2, (h - side) / 2, side, side, 0, 0, size, size);
     } else {
       const scale = Math.min(1, dim / Math.max(w, h));
       canvas.width = Math.max(1, Math.round(w * scale));
@@ -243,11 +270,11 @@ export async function compressImageFile(file, { maxDim = 960, maxBytes = 44000, 
   };
 
   const tries = [
-    [maxDim, 0.78, "image/webp"],
-    [maxDim, 0.62, "image/webp"],
-    [Math.round(maxDim * 0.75), 0.56, "image/webp"],
-    [Math.round(maxDim * 0.55), 0.52, "image/webp"],
-    [Math.round(maxDim * 0.4), 0.5, "image/jpeg"]
+    [maxDim, 0.8, "image/webp"],
+    [maxDim, 0.65, "image/webp"],
+    [Math.round(maxDim * 0.78), 0.58, "image/webp"],
+    [Math.round(maxDim * 0.58), 0.54, "image/webp"],
+    [Math.round(maxDim * 0.42), 0.5, "image/jpeg"]
   ];
 
   let out = "";

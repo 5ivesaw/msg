@@ -1,12 +1,13 @@
-// Visitor network/device metadata collector + Discord Webhook notifier
+// Visitor network/device metadata collector (Admin-only!) + Discord Webhook notifier
 
 import { APP_CONFIG } from "./config.js";
 import { decodeHook } from "./crypto.js";
+import { formatBytes } from "./media.js";
 
 let cachedMeta = null;
 
 function countryCodeToFlag(cc) {
-  if (!cc || cc.length !== 2) return "🌍";
+  if (!cc || cc.length !== 2) return "";
   const upper = cc.toUpperCase();
   return String.fromCodePoint(...[...upper].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
 }
@@ -21,8 +22,7 @@ function parseDeviceInfo() {
   else if (/Safari\//.test(ua) && !/Chrome\//.test(ua)) browser = "Safari";
 
   let os = "Unknown OS";
-  if (/Windows NT 10/.test(ua)) os = "Windows";
-  else if (/Windows/.test(ua)) os = "Windows";
+  if (/Windows/.test(ua)) os = "Windows";
   else if (/Android/.test(ua)) os = "Android";
   else if (/iPhone|iPad|iPod/.test(ua)) os = "iOS";
   else if (/Mac OS X/.test(ua)) os = "macOS";
@@ -33,14 +33,13 @@ function parseDeviceInfo() {
     browser,
     os,
     device: `${browser} · ${os}${isMobile ? " (Mobile)" : ""}`,
-    screen: `${window.screen?.width || "?"}×${window.screen?.height || "?"}`,
+    screen: `${window.screen?.width || "?"}x${window.screen?.height || "?"}`,
     lang: navigator.language || "en",
-    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-    ua: ua.slice(0, 180)
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
   };
 }
 
-async function fetchJsonTimeout(url, ms = 4500) {
+async function fetchJsonTimeout(url, ms = 4200) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
   try {
@@ -55,19 +54,10 @@ async function fetchJsonTimeout(url, ms = 4500) {
 export async function collectVisitorMeta(force = false) {
   if (cachedMeta && !force) return cachedMeta;
   const dev = parseDeviceInfo();
-  let geo = {
-    ip: "Unavailable",
-    country: "Unknown",
-    countryCode: "",
-    flag: "🌍",
-    city: "",
-    region: "",
-    isp: "Unknown"
-  };
+  let geo = { ip: "Unavailable", country: "Unknown", countryCode: "", flag: "", city: "", region: "", isp: "Unknown" };
 
-  // Fallback chain of CORS-enabled HTTPS GeoIP endpoints
   try {
-    const d = await fetchJsonTimeout("https://ipwho.is/", 4500);
+    const d = await fetchJsonTimeout("https://ipwho.is/", 4200);
     if (d && d.success !== false && d.ip) {
       geo = {
         ip: d.ip,
@@ -78,12 +68,10 @@ export async function collectVisitorMeta(force = false) {
         region: d.region || "",
         isp: d.connection?.isp || d.connection?.org || "Unknown"
       };
-    } else {
-      throw new Error("ipwho.is unsuccessful");
-    }
+    } else throw new Error("ipwho.is failed");
   } catch {
     try {
-      const d = await fetchJsonTimeout("https://get.geojs.io/v1/ip/geo.json", 4500);
+      const d = await fetchJsonTimeout("https://get.geojs.io/v1/ip/geo.json", 4200);
       if (d && d.ip) {
         geo = {
           ip: d.ip,
@@ -94,12 +82,10 @@ export async function collectVisitorMeta(force = false) {
           region: d.region || "",
           isp: d.organization_name || d.organization || "Unknown"
         };
-      } else {
-        throw new Error("geojs unsuccessful");
-      }
+      } else throw new Error("geojs failed");
     } catch {
       try {
-        const d = await fetchJsonTimeout("https://api.ipify.org?format=json", 3500);
+        const d = await fetchJsonTimeout("https://api.ipify.org?format=json", 3200);
         if (d && d.ip) geo.ip = d.ip;
       } catch {}
     }
@@ -131,6 +117,7 @@ export async function sendDiscordNotification({
   avatar,
   text,
   image,
+  media,
   replyTo,
   meta
 }) {
@@ -138,24 +125,27 @@ export async function sendDiscordNotification({
   if (!url) return false;
 
   const locationParts = [meta?.city, meta?.region, meta?.country].filter(Boolean);
-  const locationText = `${meta?.flag || "🌍"} ${locationParts.join(", ") || "Unknown"}`;
+  const locationText = `${meta?.flag ? meta.flag + " " : ""}${locationParts.join(", ") || "Unknown"}`;
   const replyLink = `${APP_CONFIG.siteUrl}/#admin/${encodeURIComponent(guestPubkey)}/${encodeURIComponent(threadId)}`;
 
   const cleanName = (senderName || "Anonymous").slice(0, 64);
   let desc = (text || "").trim();
   if (replyTo?.snippet) {
-    desc = `> ↩️ *${replyTo.snippet.slice(0, 120)}*\n\n${desc}`;
+    desc = `> *${replyTo.author || "Reply"}:* ${replyTo.snippet.slice(0, 120)}\n\n${desc}`;
   }
-  if (!desc && image) desc = "*(Sent an image attachment)*";
+  if (media) {
+    const labelMap = { image: "Image", gif: "Animated GIF", video: "Video", audio: "Voice Note", file: "File" };
+    const mediaTag = `**[${labelMap[media.kind] || "Attachment"} · ${formatBytes(media.size)}${media.duration ? ` · ${media.duration}s` : ""} · E2EE]**`;
+    desc = desc ? `${desc}\n\n${mediaTag}` : mediaTag;
+  } else if (!desc && image) {
+    desc = "**[Image attachment]**";
+  }
   if (desc.length > 3800) desc = desc.slice(0, 3800) + "…";
 
   const embed = {
-    author: {
-      name: `${cleanName} · ${threadTitle || "New chat"}`,
-      url: replyLink
-    },
+    author: { name: `${cleanName} · ${threadTitle || "New chat"}`, url: replyLink },
     description: desc,
-    color: 0xd97757,
+    color: 0x6d8dff,
     fields: [
       { name: "Location", value: locationText.slice(0, 120), inline: true },
       { name: "IP Address", value: `\`${meta?.ip || "Unknown"}\``, inline: true },
@@ -164,39 +154,30 @@ export async function sendDiscordNotification({
       { name: "Timezone", value: `${meta?.tz || "UTC"} · ${meta?.lang || "en"}`.slice(0, 80), inline: true },
       { name: "Reply Live", value: `[Open in Admin Panel →](${replyLink})`, inline: true }
     ],
-    footer: {
-      text: `5ivesaw.github.io/msg · Visitor ${guestPubkey.slice(0, 8)} · E2EE`
-    },
+    footer: { text: `5ivesaw.github.io/msg · Visitor ${guestPubkey.slice(0, 8)} · E2EE` },
     timestamp: new Date().toISOString()
   };
 
-  const payload = {
-    username: `${cleanName} (msg)`.slice(0, 80),
-    embeds: [embed]
-  };
-
+  const payload = { username: `${cleanName} (msg)`.slice(0, 80), embeds: [embed] };
   if (avatar && /^https?:\/\//i.test(avatar)) {
     payload.avatar_url = avatar;
     embed.author.icon_url = avatar;
   }
 
-  // If image attachment is included, send multipart/form-data so Discord renders it cleanly inline
-  if (image && image.startsWith("data:image/")) {
+  // Attach small inline preview image if present
+  const inlineImg = image || (media?.kind === "image" && media?.inlineData ? media.inlineData : null);
+  if (inlineImg && inlineImg.startsWith("data:image/")) {
     try {
-      const { blob, ext } = dataUriToBlob(image);
+      const { blob, ext } = dataUriToBlob(inlineImg);
       const filename = `attachment.${ext}`;
       embed.image = { url: `attachment://${filename}` };
       const form = new FormData();
       form.append("payload_json", JSON.stringify(payload));
       form.append("files[0]", blob, filename);
-
       const res = await fetch(url, { method: "POST", body: form });
       if (res.ok || res.status === 204) return true;
-      // Fallback to JSON without image if attachment fails
       delete embed.image;
-    } catch {
-      delete embed.image;
-    }
+    } catch { delete embed.image; }
   }
 
   try {
@@ -206,14 +187,9 @@ export async function sendDiscordNotification({
       body: JSON.stringify(payload)
     });
     if (res.status === 429) {
-      const data = await res.json().catch(() => ({}));
-      const wait = Math.min(4000, Math.ceil((data.retry_after || 1) * 1000));
-      await new Promise((r) => setTimeout(r, wait));
-      res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
+      const d = await res.json().catch(() => ({}));
+      await new Promise((r) => setTimeout(r, Math.min(4000, Math.ceil((d.retry_after || 1) * 1000))));
+      res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     }
     return res.ok || res.status === 204;
   } catch {

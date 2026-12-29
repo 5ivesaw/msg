@@ -1,6 +1,7 @@
-// Crisp WebAudio notification tones — zero external files
+// Crisp WebAudio notification tones & melodic call ringtone — zero external audio files
 
 let audioCtx = null;
+let ringTimer = null;
 
 function getCtx() {
   if (!audioCtx) {
@@ -13,12 +14,7 @@ function getCtx() {
   return audioCtx;
 }
 
-const LEVELS = {
-  off: 0,
-  soft: 0.045,
-  chime: 0.09,
-  loud: 0.16
-};
+const LEVELS = { off: 0, soft: 0.045, chime: 0.09, loud: 0.16 };
 
 export function playTone(kind = "receive", level = "chime") {
   const gainPeak = LEVELS[level] ?? LEVELS.chime;
@@ -27,7 +23,6 @@ export function playTone(kind = "receive", level = "chime") {
   if (!ctx) return;
 
   const now = ctx.currentTime;
-
   const note = (freq, start, dur, type = "sine", mult = 1) => {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -43,13 +38,34 @@ export function playTone(kind = "receive", level = "chime") {
   };
 
   if (kind === "receive") {
-    note(587.33, 0, 0.16, "sine", 0.9);      // D5
-    note(880.0, 0.085, 0.24, "sine", 1.0);   // A5
+    note(587.33, 0, 0.15, "sine", 0.9);
+    note(880.0, 0.08, 0.22, "sine", 1.0);
   } else if (kind === "send") {
-    note(440.0, 0, 0.09, "triangle", 0.45);
-  } else if (kind === "unlock") {
-    note(523.25, 0, 0.12, "sine", 0.7);
-    note(659.25, 0.07, 0.14, "sine", 0.8);
-    note(783.99, 0.14, 0.22, "sine", 0.9);
+    note(466.16, 0, 0.075, "triangle", 0.42);
+  } else if (kind === "unlock" || kind === "call-connect") {
+    note(523.25, 0, 0.11, "sine", 0.75);
+    note(659.25, 0.065, 0.13, "sine", 0.85);
+    note(783.99, 0.13, 0.2, "sine", 0.9);
+  } else if (kind === "call-end") {
+    note(440.0, 0, 0.12, "sine", 0.75);
+    note(329.63, 0.09, 0.18, "sine", 0.7);
+  } else if (kind === "ring-pulse") {
+    note(659.25, 0, 0.18, "sine", 0.95);
+    note(783.99, 0.16, 0.22, "sine", 0.95);
+    note(987.77, 0.34, 0.3, "sine", 0.8);
+  }
+}
+
+export function startRingtone(level = "chime") {
+  stopRingtone();
+  if (level === "off") return;
+  playTone("ring-pulse", level);
+  ringTimer = setInterval(() => playTone("ring-pulse", level), 2100);
+}
+
+export function stopRingtone() {
+  if (ringTimer) {
+    clearInterval(ringTimer);
+    ringTimer = null;
   }
 }

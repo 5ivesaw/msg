@@ -19,7 +19,6 @@ export const APP_CONFIG = {
   },
 
   // Obfuscated Discord notification endpoint (reconstructed only at send-time)
-  // Optional: set webhookProxyUrl later if you want to route through a Cloudflare Worker.
   webhookProxyUrl: "",
   hook: {
     k: "yhiiQ6NmvCeQiW5y3kgfWg==",
@@ -36,8 +35,23 @@ export const APP_CONFIG = {
     "wss://relay.ditto.pub"
   ],
 
-  // Protocol identifiers
+  // Verified BUD-02 Blossom server accepting encrypted octet-stream blobs with CORS *
+  encryptedBlossomServers: [
+    "https://nostr.download/upload"
+  ],
+
+  // WebRTC STUN servers for P2P encrypted voice & video calls (zero signup)
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" }
+  ],
+
+  // Protocol namespaces
   tagNamespace: "5msg",
+  lobbyTag: "5msg-lobby",
+  accountTag: "5msg-acct",
   kindMessage: 30078,
-  kindEphemeral: 25001
+  kindEphemeral: 25001,
+  maxMediaBytes: 15 * 1024 * 1024 // 15 MB encrypted media cap
 };

@@ -1,5 +1,5 @@
 // Pure JS BigInt secp256k1 + BIP-340 Schnorr + ECDH + WebCrypto AES-256-GCM + PBKDF2
-// Zero external dependencies — works offline/behind cafe firewalls with <5ms per op.
+// Handles E2EE chat, portable deterministic accounts, encrypted media blobs, and WebRTC call SAS verification.
 
 const P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2Fn;
 const N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
@@ -10,15 +10,10 @@ const SQRT_EXP = (P + 1n) >> 2n;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-function mod(a, m = P) {
-  const r = a % m;
-  return r >= 0n ? r : r + m;
-}
+function mod(a, m = P) { const r = a % m; return r >= 0n ? r : r + m; }
 
 function powMod(base, exp, m = P) {
-  let res = 1n;
-  let b = mod(base, m);
-  let e = exp;
+  let res = 1n, b = mod(base, m), e = exp;
   while (e > 0n) {
     if (e & 1n) res = (res * b) % m;
     b = (b * b) % m;
@@ -40,8 +35,7 @@ function inv(a, m = P) {
 function ptAdd(A, B) {
   if (!A) return B;
   if (!B) return A;
-  const [x1, y1] = A;
-  const [x2, y2] = B;
+  const [x1, y1] = A, [x2, y2] = B;
   if (x1 === x2) {
     if (y1 !== y2) return null;
     const lam = mod(3n * x1 * x1 * inv(2n * y1));
@@ -54,9 +48,7 @@ function ptAdd(A, B) {
 }
 
 function ptMul(Pt, scalar) {
-  let R = null;
-  let Q = Pt;
-  let k = mod(scalar, N);
+  let R = null, Q = Pt, k = mod(scalar, N);
   while (k > 0n) {
     if (k & 1n) R = ptAdd(R, Q);
     Q = ptAdd(Q, Q);
@@ -76,28 +68,19 @@ function liftX(x) {
 
 export function bytesToHex(bytes) {
   let out = "";
-  for (let i = 0; i < bytes.length; i++) {
-    out += bytes[i].toString(16).padStart(2, "0");
-  }
+  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");
   return out;
 }
 
 export function hexToBytes(hex) {
   if (hex.length % 2 !== 0) throw new Error("Invalid hex length");
   const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   return out;
 }
 
-export function bigintToBytes32(n) {
-  return hexToBytes(n.toString(16).padStart(64, "0"));
-}
-
-export function bytesToBigint(bytes) {
-  return BigInt("0x" + bytesToHex(bytes));
-}
+export function bigintToBytes32(n) { return hexToBytes(n.toString(16).padStart(64, "0")); }
+export function bytesToBigint(bytes) { return BigInt("0x" + bytesToHex(bytes)); }
 
 export function toBase64(bytes) {
   let bin = "";
@@ -119,48 +102,57 @@ function concatBytes(...arrays) {
   const len = arrays.reduce((a, b) => a + b.length, 0);
   const out = new Uint8Array(len);
   let offset = 0;
-  for (const arr of arrays) {
-    out.set(arr, offset);
-    offset += arr.length;
-  }
+  for (const arr of arrays) { out.set(arr, offset); offset += arr.length; }
   return out;
 }
 
-async function sha256(bytes) {
+export async function sha256Bytes(bytes) {
   const buf = await crypto.subtle.digest("SHA-256", bytes);
   return new Uint8Array(buf);
+}
+
+export async function sha256Hex(bytes) {
+  return bytesToHex(await sha256Bytes(bytes));
 }
 
 const tagHashCache = new Map();
 async function taggedHash(tag, msgBytes) {
   let th = tagHashCache.get(tag);
-  if (!th) {
-    th = await sha256(enc.encode(tag));
-    tagHashCache.set(tag, th);
-  }
-  return sha256(concatBytes(th, th, msgBytes));
+  if (!th) { th = await sha256Bytes(enc.encode(tag)); tagHashCache.set(tag, th); }
+  return sha256Bytes(concatBytes(th, th, msgBytes));
 }
 
 export function generateKeypair() {
   const raw = new Uint8Array(32);
   crypto.getRandomValues(raw);
   const skBig = (bytesToBigint(raw) % (N - 1n)) + 1n;
-  const skHex = skBig.toString(16).padStart(64, "0");
-  const pubPt = ptMul([Gx, Gy], skBig);
-  const pkHex = pubPt[0].toString(16).padStart(64, "0");
-  return { sk: skHex, pk: pkHex };
+  const sk = skBig.toString(16).padStart(64, "0");
+  return { sk, pk: pubkeyFromSecret(sk) };
 }
 
 export function pubkeyFromSecret(skHex) {
   const skBig = BigInt("0x" + skHex);
   if (skBig <= 0n || skBig >= N) throw new Error("Invalid secret key");
-  const pt = ptMul([Gx, Gy], skBig);
-  return pt[0].toString(16).padStart(64, "0");
+  return ptMul([Gx, Gy], skBig)[0].toString(16).padStart(64, "0");
 }
 
-// Deterministic keypair from a short guest resume code (optional convenience for cafe switches)
+// Portable zero-server account key derivation (PBKDF2-SHA256 220,000 iters)
+export async function accountKeypairFromCredentials(username, passphrase) {
+  const cleanUser = username.trim().toLowerCase();
+  const salt = await sha256Bytes(enc.encode("5msg-account-salt-v2:" + cleanUser));
+  const mat = await crypto.subtle.importKey("raw", enc.encode(passphrase), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 220000, hash: "SHA-256" },
+    mat,
+    256
+  ));
+  const skBig = (bytesToBigint(bits) % (N - 1n)) + 1n;
+  const sk = skBig.toString(16).padStart(64, "0");
+  return { sk, pk: pubkeyFromSecret(sk) };
+}
+
 export async function keypairFromResumeCode(code) {
-  const hash = await sha256(enc.encode("5msg-guest-resume-v1:" + code.trim()));
+  const hash = await sha256Bytes(enc.encode("5msg-guest-resume-v1:" + code.trim()));
   const skBig = (bytesToBigint(hash) % (N - 1n)) + 1n;
   const sk = skBig.toString(16).padStart(64, "0");
   return { sk, pk: pubkeyFromSecret(sk) };
@@ -176,8 +168,7 @@ export async function schnorrSign(skHex, msgHex) {
   const aux = new Uint8Array(32);
   crypto.getRandomValues(aux);
   const auxHash = await taggedHash("BIP0340/aux", aux);
-  const tBig = d ^ bytesToBigint(auxHash);
-  const tBytes = bigintToBytes32(tBig);
+  const tBytes = bigintToBytes32(d ^ bytesToBigint(auxHash));
 
   const rand = await taggedHash("BIP0340/nonce", concatBytes(tBytes, pubBytes, msgBytes));
   const k0 = bytesToBigint(rand) % N;
@@ -195,8 +186,7 @@ export async function schnorrSign(skHex, msgHex) {
 export async function createSignedEvent(skHex, pkHex, kind, content, tags = []) {
   const created_at = Math.floor(Date.now() / 1000);
   const payload = JSON.stringify([0, pkHex, created_at, kind, tags, content]);
-  const idBytes = await sha256(enc.encode(payload));
-  const id = bytesToHex(idBytes);
+  const id = await sha256Hex(enc.encode(payload));
   const sig = await schnorrSign(skHex, id);
   return { id, pubkey: pkHex, created_at, kind, tags, content, sig };
 }
@@ -204,34 +194,31 @@ export async function createSignedEvent(skHex, pkHex, kind, content, tags = []) 
 export async function verifyEventId(ev) {
   try {
     const payload = JSON.stringify([0, ev.pubkey, ev.created_at, ev.kind, ev.tags, ev.content]);
-    const idBytes = await sha256(enc.encode(payload));
-    return bytesToHex(idBytes) === ev.id;
-  } catch {
-    return false;
-  }
+    return (await sha256Hex(enc.encode(payload))) === ev.id;
+  } catch { return false; }
 }
 
-// Symmetric ECDH shared key cache: (mySk + ":" + peerPk) -> CryptoKey
 const sharedKeyCache = new Map();
+const sharedSecretBytesCache = new Map();
 
-async function getSharedAesKey(mySkHex, peerPkHex) {
-  const cacheKey = mySkHex.slice(0, 12) + ":" + peerPkHex;
-  if (sharedKeyCache.has(cacheKey)) return sharedKeyCache.get(cacheKey);
-
+async function getSharedSecretBytes(mySkHex, peerPkHex) {
+  const cacheKey = mySkHex.slice(0, 14) + ":" + peerPkHex;
+  if (sharedSecretBytesCache.has(cacheKey)) return sharedSecretBytesCache.get(cacheKey);
   const skBig = BigInt("0x" + mySkHex);
   const peerPt = liftX(BigInt("0x" + peerPkHex));
   const sharedPt = ptMul(peerPt, skBig);
   if (!sharedPt) throw new Error("Invalid ECDH shared point");
+  const xBytes = bigintToBytes32(sharedPt[0]);
+  sharedSecretBytesCache.set(cacheKey, xBytes);
+  return xBytes;
+}
 
-  const sharedX = bigintToBytes32(sharedPt[0]);
-  const keyBytes = await sha256(concatBytes(enc.encode("5msg-e2ee-v1:"), sharedX));
-  const aesKey = await crypto.subtle.importKey(
-    "raw",
-    keyBytes,
-    { name: "AES-GCM" },
-    false,
-    ["encrypt", "decrypt"]
-  );
+async function getSharedAesKey(mySkHex, peerPkHex) {
+  const cacheKey = mySkHex.slice(0, 14) + ":" + peerPkHex;
+  if (sharedKeyCache.has(cacheKey)) return sharedKeyCache.get(cacheKey);
+  const sharedX = await getSharedSecretBytes(mySkHex, peerPkHex);
+  const keyBytes = await sha256Bytes(concatBytes(enc.encode("5msg-e2ee-v1:"), sharedX));
+  const aesKey = await crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
   sharedKeyCache.set(cacheKey, aesKey);
   return aesKey;
 }
@@ -240,8 +227,7 @@ export async function encryptPayload(mySkHex, peerPkHex, obj) {
   const key = await getSharedAesKey(mySkHex, peerPkHex);
   const iv = new Uint8Array(12);
   crypto.getRandomValues(iv);
-  const plaintext = enc.encode(JSON.stringify(obj));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(obj))));
   return "v1." + toBase64(iv) + "." + toBase64(ct);
 }
 
@@ -250,33 +236,58 @@ export async function decryptPayload(mySkHex, peerPkHex, cipherText) {
   const parts = cipherText.split(".");
   if (parts.length !== 3) return null;
   const key = await getSharedAesKey(mySkHex, peerPkHex);
-  const iv = fromBase64(parts[1]);
-  const ct = fromBase64(parts[2]);
-  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64(parts[1]) }, key, fromBase64(parts[2]));
   return JSON.parse(dec.decode(pt));
 }
 
+// Client-side AES-256-GCM encryption for media files (videos, GIFs, voice notes, HQ images)
+export async function encryptMediaBytes(rawBytes) {
+  const keyRaw = new Uint8Array(32);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(keyRaw);
+  crypto.getRandomValues(iv);
+  const aesKey = await crypto.subtle.importKey("raw", keyRaw, { name: "AES-GCM" }, false, ["encrypt"]);
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, rawBytes));
+  const sha = await sha256Hex(ciphertext);
+  return {
+    ciphertext,
+    sha256: sha,
+    keyB64: toBase64(keyRaw),
+    ivB64: toBase64(iv)
+  };
+}
+
+export async function decryptMediaBytes(ciphertextBytes, keyB64, ivB64) {
+  const aesKey = await crypto.subtle.importKey("raw", fromBase64(keyB64), { name: "AES-GCM" }, false, ["decrypt"]);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64(ivB64) }, aesKey, ciphertextBytes);
+  return new Uint8Array(pt);
+}
+
+// Cryptographic Call SAS Verification Code bound to ECDH secret + callId + sorted DTLS fingerprints
+export async function computeCallSAS(mySkHex, peerPkHex, callId, fpA = "", fpB = "") {
+  const sharedX = await getSharedSecretBytes(mySkHex, peerPkHex);
+  const sorted = [fpA, fpB].sort().join("|");
+  const digest = await sha256Hex(concatBytes(enc.encode(`5msg-call-sas-v1:${callId}:${sorted}:`), sharedX));
+  return `${digest.slice(0, 4).toUpperCase()}-${digest.slice(4, 8).toUpperCase()}`;
+}
+
 export async function unlockAdminVault(vault, passphrase) {
-  const salt = fromBase64(vault.salt);
-  const iv = fromBase64(vault.iv);
-  const ct = fromBase64(vault.ct);
   const mat = await crypto.subtle.importKey("raw", enc.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
   const aesKey = await crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt, iterations: vault.iter, hash: "SHA-256" },
+    { name: "PBKDF2", salt: fromBase64(vault.salt), iterations: vault.iter, hash: "SHA-256" },
     mat,
     { name: "AES-GCM", length: 256 },
     false,
     ["decrypt"]
   );
-  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, ct);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64(vault.iv) }, aesKey, fromBase64(vault.ct));
   const skHex = dec.decode(pt).trim();
   if (!/^[0-9a-f]{64}$/i.test(skHex)) throw new Error("Corrupted admin key");
   return { sk: skHex, pk: pubkeyFromSecret(skHex) };
 }
 
 export function decodeHook(hook) {
-  const k = fromBase64(hook.k);
-  const d = fromBase64(hook.d);
+  const k = fromBase64(hook.k), d = fromBase64(hook.d);
   const out = new Uint8Array(d.length);
   for (let i = 0; i < d.length; i++) out[i] = d[i] ^ k[i % k.length];
   return dec.decode(out);

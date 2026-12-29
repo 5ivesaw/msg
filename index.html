@@ -1,23 +1,22 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="obsidian">
+<html lang="en" data-theme="obsidian" data-density="bubbles">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
   <title>Msg</title>
-  <meta name="description" content="Direct end-to-end encrypted messaging." />
+  <meta name="description" content="Fast, direct end-to-end encrypted messaging, voice & video calls." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111520'/%3E%3Cpath d='M16 6l2.3 7L25 15.3l-6.7 2.3L16 24.5l-2.3-6.9L7 15.3l6.7-2.3z' fill='%236d8dff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=2" />
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Mobile sidebar backdrop -->
     <div id="sidebar-backdrop" class="backdrop" hidden></div>
 
     <!-- Left Sidebar -->
-    <aside id="sidebar" class="sidebar" aria-label="Conversations">
+    <aside id="sidebar" class="sidebar" aria-label="Navigation">
       <div class="sidebar-top">
         <button id="btn-sidebar-toggle" class="icon-btn" type="button" title="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -31,125 +30,110 @@
           </span>
           <span class="brand-wordmark">Msg</span>
         </div>
-      </div>
-
-      <nav class="sidebar-nav">
-        <button id="nav-new" class="nav-item" type="button">
-          <span class="nav-icon">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <div class="sidebar-top-right">
+          <button id="nav-new" class="icon-btn" type="button" title="New chat (Ctrl+N)" aria-label="New chat">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
               <line x1="12" y1="5" x2="12" y2="19"></line>
               <line x1="5" y1="12" x2="19" y2="12"></line>
             </svg>
-          </span>
-          <span class="nav-label">New chat</span>
-          <kbd class="nav-kbd">Ctrl+N</kbd>
-        </button>
-
-        <button id="nav-search" class="nav-item" type="button">
-          <span class="nav-icon">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-              <circle cx="11" cy="11" r="7"></circle>
-              <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
-            </svg>
-          </span>
-          <span class="nav-label">Search & Hub</span>
-          <kbd class="nav-kbd">Ctrl+K</kbd>
-        </button>
-
-        <button id="nav-profile" class="nav-item" type="button">
-          <span class="nav-icon">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="8.5" r="3.6"></circle>
-              <path d="M5 19.5c1.5-3.4 4.2-5 7-5s5.5 1.6 7 5"></path>
-            </svg>
-          </span>
-          <span class="nav-label">Identity</span>
-        </button>
-
-        <button id="nav-themes" class="nav-item" type="button">
-          <span class="nav-icon">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="13.5" cy="6.5" r=".7" fill="currentColor"></circle>
-              <circle cx="17.5" cy="10.5" r=".7" fill="currentColor"></circle>
-              <circle cx="8.5" cy="7.5" r=".7" fill="currentColor"></circle>
-              <circle cx="6.5" cy="12.5" r=".7" fill="currentColor"></circle>
-              <path d="M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2a1.8 1.8 0 0 1 1.8-1.8H17a5 5 0 0 0 5-5c0-4.97-4.48-9-10-9z"></path>
-            </svg>
-          </span>
-          <span class="nav-label">Themes</span>
-        </button>
-
-        <button id="nav-media" class="nav-item" type="button">
-          <span class="nav-icon">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
-              <circle cx="9" cy="10" r="1.5"></circle>
-              <path d="M21 16l-5-5-4.5 4.5-2.5-2.5L3 19"></path>
-            </svg>
-          </span>
-          <span class="nav-label">Media</span>
-        </button>
-
-        <button id="nav-shortcuts" class="nav-item" type="button">
-          <span class="nav-icon">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="8 7 3 12 8 17"></polyline>
-              <polyline points="16 7 21 12 16 17"></polyline>
-              <line x1="14" y1="5" x2="10" y2="19"></line>
-            </svg>
-          </span>
-          <span class="nav-label">Formatting</span>
-        </button>
-
-        <button id="nav-admin" class="nav-item" type="button">
-          <span class="nav-icon">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="4" y="11" width="16" height="9" rx="2"></rect>
-              <path d="M8 11V7.5a4 4 0 0 1 8 0V11"></path>
-            </svg>
-          </span>
-          <span id="nav-admin-label" class="nav-label">Admin</span>
-          <span id="nav-admin-badge" class="nav-badge">Key</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-scroll">
-        <!-- Pinned Section -->
-        <section id="pinned-section" class="sidebar-section" hidden>
-          <button id="toggle-pinned" class="section-head" type="button">
-            <span>Pinned</span>
-            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
           </button>
-          <div id="pinned-list" class="thread-list"></div>
-        </section>
+          <button id="nav-admin" class="admin-chip-btn" type="button" title="Admin Inbox (Ctrl+Shift+A)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>
+            <span id="nav-admin-badge">Admin</span>
+          </button>
+        </div>
+      </div>
 
-        <!-- Chats Section -->
-        <section class="sidebar-section">
-          <div class="section-head-row">
-            <button id="toggle-chats" class="section-head" type="button">
-              <span id="chats-section-title">Chats</span>
+      <!-- Segmented Tabs: Chats / Online / Friends -->
+      <div class="sidebar-tabs" role="tablist">
+        <button class="stab active" data-stab="chats" type="button" role="tab">
+          <span>Chats</span>
+          <span id="stab-chats-badge" class="stab-count" hidden>0</span>
+        </button>
+        <button class="stab" data-stab="online" type="button" role="tab">
+          <span class="online-mini-dot"></span>
+          <span>Online</span>
+          <span id="stab-online-count" class="stab-count muted">0</span>
+        </button>
+        <button class="stab" data-stab="friends" type="button" role="tab">
+          <span>Friends</span>
+          <span id="stab-friends-count" class="stab-count muted">0</span>
+        </button>
+      </div>
+
+      <!-- Scrollable Sidebar Content -->
+      <div class="sidebar-scroll">
+        <!-- Tab 1: Chats -->
+        <div id="stab-panel-chats">
+          <section id="pinned-section" class="sidebar-section" hidden>
+            <button id="toggle-pinned" class="section-head" type="button">
+              <span>Pinned</span>
               <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
-            <button id="btn-thread-filter" class="icon-btn tiny" type="button" title="Filter chats (All / Unread / Online)">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                <line x1="4" y1="7" x2="20" y2="7"></line>
-                <line x1="7" y1="12" x2="17" y2="12"></line>
-                <line x1="10" y1="17" x2="14" y2="17"></line>
-              </svg>
+            <div id="pinned-list" class="thread-list"></div>
+          </section>
+
+          <section class="sidebar-section">
+            <div class="section-head-row">
+              <button id="toggle-chats" class="section-head" type="button">
+                <span id="chats-section-title">Conversations</span>
+                <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </button>
+              <button id="btn-thread-filter" class="icon-btn tiny" type="button" title="Filter chats">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                  <line x1="4" y1="7" x2="20" y2="7"></line>
+                  <line x1="7" y1="12" x2="17" y2="12"></line>
+                  <line x1="10" y1="17" x2="14" y2="17"></line>
+                </svg>
+              </button>
+            </div>
+            <div id="filter-chips" class="filter-chips" hidden>
+              <button class="fchip active" data-filter="all" type="button">All</button>
+              <button class="fchip" data-filter="unread" type="button">Unread</button>
+              <button class="fchip" data-filter="online" type="button">Online</button>
+            </div>
+            <div id="thread-list" class="thread-list"></div>
+          </section>
+        </div>
+
+        <!-- Tab 2: Online Users Directory (Public bio/name/avatar ONLY) -->
+        <div id="stab-panel-online" hidden>
+          <div class="dir-hint">People active right now. Only public username, avatar &amp; bio are visible.</div>
+          <div id="online-list" class="user-dir-list"></div>
+        </div>
+
+        <!-- Tab 3: Friends & Saved -->
+        <div id="stab-panel-friends" hidden>
+          <div class="dir-actions-row">
+            <button id="btn-open-saved" class="dir-pill-btn" type="button">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+              <span>Saved Messages</span>
+              <span id="saved-count-badge" class="stab-count muted">0</span>
             </button>
           </div>
-          <div id="filter-chips" class="filter-chips" hidden>
-            <button class="fchip active" data-filter="all" type="button">All</button>
-            <button class="fchip" data-filter="unread" type="button">Unread</button>
-            <button class="fchip" data-filter="online" type="button">Online</button>
-          </div>
-          <div id="thread-list" class="thread-list"></div>
-        </section>
+          <div id="friends-list" class="user-dir-list"></div>
+        </div>
+      </div>
+
+      <!-- Quick Action Bar above Footer -->
+      <div class="sidebar-quick-strip">
+        <button id="nav-themes" class="qstrip-btn" type="button" title="Themes (Ctrl+T)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="13.5" cy="6.5" r=".7" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".7" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".7" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".7" fill="currentColor"/><path d="M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2a1.8 1.8 0 0 1 1.8-1.8H17a5 5 0 0 0 5-5c0-4.97-4.48-9-10-9z"/></svg>
+          <span>Themes</span>
+        </button>
+        <button id="nav-media" class="qstrip-btn" type="button" title="Shared Media">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.5"/><path d="M21 16l-5-5-4.5 4.5-2.5-2.5L3 19"/></svg>
+          <span>Media</span>
+        </button>
+        <button id="nav-account" class="qstrip-btn" type="button" title="Saved Account / Sync">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+          <span id="nav-account-label">Account</span>
+        </button>
       </div>
 
       <!-- Bottom Identity Footer -->
       <div class="sidebar-footer">
-        <button id="btn-user-card" class="user-card" type="button" title="Edit username & profile picture">
+        <button id="btn-user-card" class="user-card" type="button" title="Edit username, bio & profile picture">
           <span id="sidebar-avatar" class="avatar sm"></span>
           <span class="user-meta">
             <span id="sidebar-username" class="user-name">Anonymous</span>
@@ -159,7 +143,7 @@
             </span>
           </span>
         </button>
-        <button id="btn-footer-action" class="icon-btn" type="button" title="Wipe cafe session">
+        <button id="btn-footer-action" class="icon-btn" type="button" title="Wipe session">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
             <polyline points="16 17 21 12 16 7"></polyline>
@@ -171,7 +155,7 @@
 
     <!-- Main Workspace -->
     <main class="main-stage">
-      <!-- Top Header -->
+      <!-- Top Header with Top-Center Command Tablet -->
       <header class="topbar">
         <div class="topbar-left">
           <button id="btn-open-sidebar" class="icon-btn mobile-or-collapsed" type="button" title="Open sidebar (Ctrl+B)" aria-label="Open sidebar">
@@ -180,44 +164,34 @@
               <line x1="9" y1="4" x2="9" y2="20"></line>
             </svg>
           </button>
-          <button id="btn-thread-title" class="thread-title-btn" type="button" title="Click to rename conversation">
-            <span id="active-thread-title">New conversation</span>
-          </button>
-          <button id="btn-thread-menu" class="icon-btn tiny" type="button" title="Conversation actions">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
-              <circle cx="5" cy="12" r="1.6"></circle>
-              <circle cx="12" cy="12" r="1.6"></circle>
-              <circle cx="19" cy="12" r="1.6"></circle>
-            </svg>
+          <button id="btn-peer-header" class="peer-header-btn" type="button" title="Conversation details">
+            <span id="topbar-avatar" class="avatar xs"></span>
+            <span class="peer-header-text">
+              <span id="active-thread-title" class="peer-header-title">Direct with 5ivesaw</span>
+              <span id="active-thread-sub" class="peer-header-sub">Encrypted</span>
+            </span>
           </button>
         </div>
 
-        <div id="topbar-pill" class="topbar-pill">
-          <span id="pill-dot" class="status-dot connecting"></span>
-          <span id="pill-text">Connecting</span>
-          <span class="pill-sep">·</span>
-          <button id="pill-action" class="pill-link" type="button">Customize</button>
-          <button id="pill-dismiss" class="pill-x" type="button" title="Hide banner" aria-label="Hide banner">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
-        </div>
+        <!-- Sleek Top-Center Command Tablet Trigger (Click or Ctrl+K) -->
+        <button id="btn-command-tablet" class="command-tablet" type="button" title="Open Command Hub (Ctrl+K)">
+          <span id="tablet-dot" class="status-dot connecting"></span>
+          <svg class="tablet-search-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+          <span id="tablet-label" class="tablet-label">Command Hub…</span>
+          <kbd class="tablet-kbd">Ctrl+K</kbd>
+        </button>
 
         <div class="topbar-right">
-          <button id="btn-copy-chat" class="icon-btn" type="button" title="Copy conversation text">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="9" y="9" width="11" height="11" rx="2"></rect>
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-            </svg>
+          <button id="btn-voice-call" class="icon-btn call-action-btn" type="button" title="Encrypted Voice Call">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
           </button>
-          <button id="btn-share-resume" class="share-btn" type="button" title="Resume session or share link">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 3v12"></path>
-              <polyline points="7 8 12 3 17 8"></polyline>
-              <path d="M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"></path>
-            </svg>
-            <span>Share</span>
+          <button id="btn-video-call" class="icon-btn call-action-btn" type="button" title="Encrypted Video Call">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
           </button>
-          <button id="btn-inspector-toggle" class="icon-btn" type="button" title="Toggle info panel">
+          <button id="btn-chat-search" class="icon-btn" type="button" title="Find in chat (Ctrl+F)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+          </button>
+          <button id="btn-inspector-toggle" class="icon-btn" type="button" title="Toggle details panel">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
               <line x1="15" y1="4" x2="15" y2="20"></line>
@@ -226,14 +200,42 @@
         </div>
       </header>
 
+      <!-- In-Chat Search Bar (Ctrl+F) -->
+      <div id="inchat-search-bar" class="inchat-search-bar" hidden>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+        <input id="inchat-search-input" type="search" name="chat_find_q" autocomplete="off" data-lpignore="true" data-1p-ignore="true" placeholder="Find messages in this chat…" />
+        <span id="inchat-search-count" class="inchat-count">0</span>
+        <button id="inchat-prev" class="icon-btn tiny" type="button" title="Previous match">↑</button>
+        <button id="inchat-next" class="icon-btn tiny" type="button" title="Next match">↓</button>
+        <button id="inchat-close" class="icon-btn tiny" type="button" aria-label="Close search">×</button>
+      </div>
+
+      <!-- Pinned Message Strip -->
+      <div id="pinned-msg-bar" class="pinned-msg-bar" hidden>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
+        <button id="pinned-msg-jump" class="pinned-msg-text" type="button"></button>
+        <button id="pinned-msg-clear" class="icon-btn tiny" type="button" title="Unpin">×</button>
+      </div>
+
+      <!-- Minimized Active Call Bar (Dockable so you can chat during calls!) -->
+      <div id="call-mini-bar" class="call-mini-bar" hidden>
+        <span class="status-dot live"></span>
+        <span id="call-mini-label" class="call-mini-label">Encrypted Call · 00:00</span>
+        <span id="call-mini-sas" class="sas-chip"></span>
+        <div class="call-mini-actions">
+          <button id="call-mini-mute" class="icon-btn tiny" type="button" title="Mute / Unmute"></button>
+          <button id="call-mini-expand" class="icon-btn tiny" type="button" title="Expand call view"></button>
+          <button id="call-mini-end" class="call-end-mini" type="button" title="End call">End</button>
+        </div>
+      </div>
+
       <!-- Workspace Body -->
       <div class="workspace-body">
         <div class="chat-column-wrap">
-          <!-- Drag-drop overlay -->
           <div id="drop-overlay" class="drop-overlay" hidden>
             <div class="drop-card">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="3"></rect><circle cx="9" cy="10" r="1.5"></circle><path d="M21 16l-5-5-4.5 4.5-2.5-2.5L3 19"></path></svg>
-              <div>Drop image to attach</div>
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+              <div>Drop image, GIF, video, or file (E2EE)</div>
             </div>
           </div>
 
@@ -246,7 +248,7 @@
             </div>
           </div>
 
-          <!-- Floating Scroll-to-Bottom Button -->
+          <!-- Floating Scroll-to-Bottom -->
           <button id="btn-scroll-bottom" class="scroll-bottom-btn" type="button" hidden aria-label="Scroll to latest">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="12" y1="5" x2="12" y2="19"></line>
@@ -257,56 +259,76 @@
 
           <!-- Composer Dock -->
           <div class="composer-dock">
-            <!-- Status / Verification Strip -->
-            <div id="context-strip" class="context-strip">
-              <div id="context-strip-text" class="context-strip-text">
-                Chatting anonymously — set any name or profile picture anytime
-              </div>
-              <button id="context-strip-btn" class="context-strip-btn" type="button">Customize</button>
+            <!-- Admin Visitor Verification Strip / Compact Guest Onboarding -->
+            <div id="context-strip" class="context-strip" hidden>
+              <div id="context-strip-text" class="context-strip-text"></div>
+              <button id="context-strip-btn" class="context-strip-btn" type="button">Inspect</button>
             </div>
 
-            <!-- Reply / Attachment Preview -->
+            <!-- Reply / Edit / Media Attachment Staging -->
             <div id="composer-staging" class="composer-staging" hidden>
+              <div id="edit-banner" class="reply-preview" hidden>
+                <span class="reply-bar" style="background:var(--amber)"></span>
+                <div class="reply-preview-body">
+                  <span class="reply-preview-author" style="color:var(--amber)">Editing message</span>
+                  <span id="edit-banner-text" class="reply-preview-text"></span>
+                </div>
+                <button id="btn-cancel-edit" class="icon-btn tiny" type="button" aria-label="Cancel edit">×</button>
+              </div>
               <div id="reply-preview" class="reply-preview" hidden>
                 <span class="reply-bar"></span>
                 <div class="reply-preview-body">
                   <span id="reply-preview-author" class="reply-preview-author"></span>
                   <span id="reply-preview-text" class="reply-preview-text"></span>
                 </div>
-                <button id="btn-clear-reply" class="icon-btn tiny" type="button" aria-label="Cancel reply">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                </button>
+                <button id="btn-clear-reply" class="icon-btn tiny" type="button" aria-label="Cancel reply">×</button>
               </div>
-              <div id="image-preview" class="image-preview" hidden>
-                <img id="image-preview-thumb" alt="Attachment preview" />
-                <span id="image-preview-meta" class="image-preview-meta">Image ready</span>
-                <button id="btn-clear-image" class="icon-btn tiny" type="button" aria-label="Remove image">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                </button>
+              <div id="media-preview" class="image-preview" hidden>
+                <div id="media-preview-thumb-wrap" class="media-thumb-mini"></div>
+                <div class="reply-preview-body">
+                  <span id="media-preview-name" class="reply-preview-author"></span>
+                  <span id="media-preview-meta" class="reply-preview-text"></span>
+                </div>
+                <button id="btn-clear-media" class="icon-btn tiny" type="button" aria-label="Remove attachment">×</button>
               </div>
+            </div>
+
+            <!-- Voice Recording Bar -->
+            <div id="voice-rec-bar" class="voice-rec-bar" hidden>
+              <span class="rec-dot"></span>
+              <span id="voice-rec-timer" class="rec-timer">0:00</span>
+              <div id="voice-rec-bars" class="rec-bars">
+                <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+              </div>
+              <button id="btn-voice-cancel" class="btn btn-secondary sm" type="button">Cancel</button>
+              <button id="btn-voice-send" class="btn btn-primary sm" type="button">Send Voice</button>
             </div>
 
             <!-- Composer Input Box -->
             <div class="composer-box" id="composer-box">
-              <button id="btn-attach" class="composer-icon-btn" type="button" title="Attach image (or paste Ctrl+V)">
+              <button id="btn-attach" class="composer-icon-btn" type="button" title="Attach image, GIF, video, or file (Ctrl+V works too)">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
                   <line x1="12" y1="5" x2="12" y2="19"></line>
                   <line x1="5" y1="12" x2="19" y2="12"></line>
                 </svg>
               </button>
-              <input id="file-attach-input" type="file" accept="image/*" hidden />
+              <input id="file-attach-input" type="file" accept="image/*,video/*,audio/*,.gif,.webp,.mp4,.webm,.pdf,.txt,.zip" hidden />
 
               <textarea
                 id="composer-input"
                 class="composer-input"
                 rows="1"
-                placeholder="Write a message..."
+                placeholder="Message… (paste images, GIFs, videos or links)"
                 autocomplete="off"
+                data-lpignore="true"
                 spellcheck="true"
               ></textarea>
 
               <div class="composer-actions">
-                <button id="btn-send" class="send-btn" type="button" title="Send message (Enter)" disabled aria-label="Send message">
+                <button id="btn-voice-rec" class="composer-icon-btn" type="button" title="Record encrypted voice note">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                </button>
+                <button id="btn-send" class="send-btn" type="button" title="Send (Enter)" disabled aria-label="Send message">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                     <line x1="12" y1="19" x2="12" y2="5"></line>
                     <polyline points="6 11 12 5 18 11"></polyline>
@@ -315,14 +337,13 @@
               </div>
             </div>
 
-            <!-- Composer Footer + Command Hub Trigger -->
+            <!-- Compact Composer Footer -->
             <div class="composer-footer">
-              <span class="footer-note" id="footer-note">End-to-end encrypted · Replies appear live · Paste images with Ctrl+V</span>
-              <button id="btn-control-hub" class="hub-trigger" type="button" title="Open Command & Theme Hub (Ctrl+K)">
+              <span class="footer-note" id="footer-note">E2EE · Paste images, GIFs &amp; videos · Right-click anywhere for menu</span>
+              <button id="btn-control-hub" class="hub-trigger" type="button" title="Open Command Hub (Ctrl+K)">
                 <span id="hub-trigger-dot" class="hub-dot"></span>
                 <span id="hub-trigger-label">Live 0/6</span>
                 <span id="hub-trigger-sub" class="hub-sub">Obsidian</span>
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 15 12 9 18 15"></polyline></svg>
               </button>
             </div>
           </div>
@@ -332,82 +353,114 @@
         <aside id="inspector-drawer" class="inspector-drawer" hidden>
           <div class="inspector-head">
             <span id="inspector-title">Details</span>
-            <button id="btn-close-inspector" class="icon-btn tiny" type="button" aria-label="Close panel">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            </button>
+            <button id="btn-close-inspector" class="icon-btn tiny" type="button" aria-label="Close panel">×</button>
           </div>
           <div id="inspector-content" class="inspector-content"></div>
         </aside>
       </div>
-
-      <!-- Right-Edge Compact Theme & Hub Pill -->
-      <div id="edge-pill" class="edge-pill" aria-label="Theme switcher">
-        <button id="btn-edge-collapse" class="edge-btn" type="button" title="Collapse switcher">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><polyline points="9 6 15 12 9 18"></polyline></svg>
-        </button>
-        <div class="edge-dots" id="edge-theme-dots">
-          <button class="accent-dot" data-theme-pick="obsidian" style="--dot:#6d8dff" title="Obsidian Mist (Default)" type="button"></button>
-          <button class="accent-dot" data-theme-pick="claude" style="--dot:#d97757" title="Claude Warm" type="button"></button>
-          <button class="accent-dot" data-theme-pick="emerald" style="--dot:#10b981" title="Emerald Noir" type="button"></button>
-          <button class="accent-dot" data-theme-pick="amethyst" style="--dot:#9b8afb" title="Amethyst Dusk" type="button"></button>
-          <button class="accent-dot" data-theme-pick="daylight" style="--dot:#dce6f4" title="Daylight Frost" type="button"></button>
-        </div>
-        <button id="btn-edge-hub" class="edge-btn" type="button" title="Command Hub (Ctrl+K)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-            <line x1="5" y1="7" x2="19" y2="7"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-            <line x1="5" y1="17" x2="19" y2="17"></line>
-          </svg>
-        </button>
-      </div>
     </main>
   </div>
 
-  <!-- 3-Pane Frosted Glass Command & Controls Hub -->
+  <!-- Full / Floating Encrypted Call Overlay (WebRTC P2P DTLS-SRTP) -->
+  <div id="call-overlay" class="call-overlay" hidden>
+    <div id="call-card" class="call-card">
+      <div class="call-header">
+        <div class="call-peer-info">
+          <span id="call-peer-avatar" class="avatar sm"></span>
+          <div>
+            <div id="call-peer-name" class="call-peer-name">Calling…</div>
+            <div id="call-status-line" class="call-status-line">Setting up E2EE channel…</div>
+          </div>
+        </div>
+        <div class="call-header-right">
+          <span id="call-sas-badge" class="sas-chip" title="Verify this code with the other person to confirm zero interception" hidden></span>
+          <button id="btn-call-minimize" class="icon-btn" type="button" title="Minimize & keep chatting"></button>
+        </div>
+      </div>
+
+      <div id="call-stage" class="call-stage">
+        <video id="call-remote-video" class="call-remote-video" autoplay playsinline></video>
+        <audio id="call-remote-audio" autoplay></audio>
+        <div id="call-audio-stage" class="call-audio-stage">
+          <div id="call-big-avatar" class="call-big-avatar"></div>
+          <div id="call-stage-note" class="call-stage-note">End-to-end encrypted P2P audio (DTLS-SRTP)</div>
+        </div>
+        <video id="call-local-video" class="call-local-video" autoplay muted playsinline hidden></video>
+      </div>
+
+      <!-- Incoming Call Controls -->
+      <div id="call-incoming-controls" class="call-controls" hidden>
+        <button id="btn-call-decline" class="call-ctrl-btn danger" type="button">Decline</button>
+        <button id="btn-call-accept" class="call-ctrl-btn accept" type="button">Accept Call</button>
+      </div>
+
+      <!-- Active Call Controls -->
+      <div id="call-active-controls" class="call-controls" hidden>
+        <button id="btn-call-mute" class="call-round-btn" type="button" title="Mute / Unmute Mic"></button>
+        <button id="btn-call-cam" class="call-round-btn" type="button" title="Toggle Camera"></button>
+        <button id="btn-call-screen" class="call-round-btn" type="button" title="Share Screen"></button>
+        <button id="btn-call-hangup" class="call-round-btn hangup" type="button" title="End Call"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3-Pane Frosted Command Hub (Slightly Larger, Autofill-Proof!) -->
   <div id="hub-overlay" class="hub-overlay" hidden>
     <div id="hub-panel" class="hub-panel" role="dialog" aria-label="Command Hub">
-      <!-- Left Icon Rail -->
       <div class="hub-rail">
         <button class="hub-rail-btn active" data-hub-tab="quick" title="Quick Actions" type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.7l2.8 5.7 6.3.9-4.55 4.4 1.07 6.25L12 17l-5.62 2.95 1.07-6.25L2.9 9.3l6.3-.9z"/></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.7l2.8 5.7 6.3.9-4.55 4.4 1.07 6.25L12 17l-5.62 2.95 1.07-6.25L2.9 9.3l6.3-.9z"/></svg>
         </button>
-        <button class="hub-rail-btn" data-hub-tab="chats" title="Switch Chats" type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        <button class="hub-rail-btn" data-hub-tab="chats" title="Chats" type="button">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+        </button>
+        <button class="hub-rail-btn" data-hub-tab="online" title="Online People" type="button">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a3.5 3.5 0 0 1 0 6.75"/></svg>
         </button>
         <button class="hub-rail-btn" data-hub-tab="themes" title="Themes" type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".7" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".7" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".7" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".7" fill="currentColor"/><path d="M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2a1.8 1.8 0 0 1 1.8-1.8H17a5 5 0 0 0 5-5c0-4.97-4.48-9-10-9z"/></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="13.5" cy="6.5" r=".7" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".7" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".7" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".7" fill="currentColor"/><path d="M12 2a10 10 0 0 0 0 20 1.8 1.8 0 0 0 1.8-1.8c0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2a1.8 1.8 0 0 1 1.8-1.8H17a5 5 0 0 0 5-5c0-4.97-4.48-9-10-9z"/></svg>
         </button>
         <button class="hub-rail-btn" data-hub-tab="relays" title="Live Relays" type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M5.5 5.5a9.2 9.2 0 0 0 0 13"/><path d="M18.5 5.5a9.2 9.2 0 0 1 0 13"/></svg>
-        </button>
-        <button class="hub-rail-btn" data-hub-tab="identity" title="Identity" type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M5.5 19.5c1.4-3.2 3.8-4.7 6.5-4.7s5.1 1.5 6.5 4.7"/></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M5.5 5.5a9.2 9.2 0 0 0 0 13"/><path d="M18.5 5.5a9.2 9.2 0 0 1 0 13"/></svg>
         </button>
         <div class="hub-rail-spacer"></div>
         <button id="hub-new-btn" class="hub-rail-btn" title="New Conversation (Ctrl+N)" type="button">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
       </div>
 
-      <!-- Center Search & Command List -->
       <div class="hub-center">
         <div class="hub-search-bar">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
-          <input id="hub-search-input" type="text" placeholder="Search chats, themes, commands..." autocomplete="off" />
-          <button id="hub-search-clear" class="icon-btn tiny" type="button" hidden aria-label="Clear search">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
+          <!-- Autofill/password-manager immune search input -->
+          <input
+            id="hub-search-input"
+            type="search"
+            name="hub_filter_query"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+            aria-autocomplete="none"
+            data-lpignore="true"
+            data-1p-ignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+            readonly
+            placeholder="Search chats, online people, themes, relays…"
+          />
+          <button id="hub-search-clear" class="icon-btn tiny" type="button" hidden aria-label="Clear search">×</button>
         </div>
         <div id="hub-list" class="hub-list"></div>
       </div>
 
-      <!-- Right Live Options Column -->
       <div class="hub-right">
         <div class="hub-right-head">
-          <span>Alerts</span>
+          <span>Preferences</span>
           <span id="hub-right-sub" class="hub-right-sub">Chime</span>
         </div>
         <div class="hub-right-body">
+          <div class="hub-sublabel">Sound</div>
           <div class="hub-opt-group" id="hub-sound-group">
             <button class="hub-opt" data-sound="off" type="button"><span>Off</span><span class="opt-check"></span></button>
             <button class="hub-opt" data-sound="soft" type="button"><span>Soft</span><span class="opt-check"></span></button>
@@ -416,10 +469,21 @@
           </div>
 
           <div class="hub-right-divider"></div>
+          <div class="hub-sublabel">Chat Layout</div>
+          <div class="hub-seg" id="hub-density-seg">
+            <button class="hub-seg-btn active" data-density="bubbles" type="button">Bubbles</button>
+            <button class="hub-seg-btn" data-density="compact" type="button">Compact</button>
+          </div>
+
+          <div class="hub-right-divider"></div>
 
           <div class="hub-opt-group">
             <button class="hub-switch-row" id="hub-toggle-stealth" type="button">
               <span>Stealth Tab</span>
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </button>
+            <button class="hub-switch-row" id="hub-toggle-invisible" type="button">
+              <span>Hide Online</span>
               <span class="switch-track"><span class="switch-thumb"></span></span>
             </button>
             <button class="hub-switch-row" id="hub-toggle-enter" type="button">
@@ -447,28 +511,24 @@
     <div id="modal-card" class="modal-card" role="dialog" aria-modal="true">
       <div class="modal-head">
         <h3 id="modal-title">Modal</h3>
-        <button id="modal-close" class="icon-btn tiny" type="button" aria-label="Close">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
+        <button id="modal-close" class="icon-btn tiny" type="button" aria-label="Close">×</button>
       </div>
       <div id="modal-body" class="modal-body"></div>
     </div>
   </div>
 
-  <!-- Floating Context Menu -->
+  <!-- Custom Right-Click & Floating Context Menu -->
   <div id="popover-menu" class="popover-menu" hidden></div>
 
-  <!-- Image Lightbox -->
+  <!-- Lightbox (Images, GIFs & Videos) -->
   <div id="lightbox" class="lightbox" hidden>
-    <img id="lightbox-img" alt="Full view" />
-    <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-    </button>
+    <div id="lightbox-stage" class="lightbox-stage"></div>
+    <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close">×</button>
   </div>
 
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/app.js?v=2"></script>
 </body>
 </html>
