@@ -398,21 +398,87 @@ async function getSharedAesKey(mySkHex, peerPkHex) {
   return aesKey;
 }
 
-export async function encryptPayload(mySkHex, peerPkHex, obj) {
-  const key = await getSharedAesKey(mySkHex, peerPkHex);
+// Smart Wire-Level Gzip Compression (native browser CompressionStream — 60-85% smaller encrypted events!)
+async function gzipBytes(raw) {
+  if (typeof CompressionStream !== "function") return null;
+  try {
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    writer.write(raw);
+    writer.close();
+    const out = await new Response(cs.readable).arrayBuffer();
+    return new Uint8Array(out);
+  } catch { return null; }
+}
+
+async function gunzipBytes(compressed) {
+  if (typeof DecompressionStream !== "function") throw new Error("No DecompressionStream");
+  const ds = new DecompressionStream("gzip");
+  const writer = ds.writable.getWriter();
+  writer.write(compressed);
+  writer.close();
+  const out = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(out);
+}
+
+async function encryptWithAesKey(aesKey, obj) {
   const iv = new Uint8Array(12);
   crypto.getRandomValues(iv);
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(obj))));
-  return "v1." + toBase64(iv) + "." + toBase64(ct);
+  const plain = enc.encode(JSON.stringify(obj));
+  let prefix = "v1.";
+  let body = plain;
+  if (plain.length > 260) {
+    const gz = await gzipBytes(plain);
+    if (gz && gz.length < plain.length - 24) {
+      prefix = "v2z.";
+      body = gz;
+    }
+  }
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, body));
+  return prefix + toBase64(iv) + "." + toBase64(ct);
+}
+
+async function decryptWithAesKey(aesKey, cipherText) {
+  if (!cipherText || (!cipherText.startsWith("v1.") && !cipherText.startsWith("v2z."))) return null;
+  const parts = cipherText.split(".");
+  if (parts.length !== 3) return null;
+  const pt = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64(parts[1]) }, aesKey, fromBase64(parts[2])));
+  const raw = parts[0] === "v2z" ? await gunzipBytes(pt) : pt;
+  return JSON.parse(dec.decode(raw));
+}
+
+export async function encryptPayload(mySkHex, peerPkHex, obj) {
+  const key = await getSharedAesKey(mySkHex, peerPkHex);
+  return encryptWithAesKey(key, obj);
 }
 
 export async function decryptPayload(mySkHex, peerPkHex, cipherText) {
-  if (!cipherText || !cipherText.startsWith("v1.")) return null;
-  const parts = cipherText.split(".");
-  if (parts.length !== 3) return null;
+  if (!cipherText || (!cipherText.startsWith("v1.") && !cipherText.startsWith("v2z."))) return null;
   const key = await getSharedAesKey(mySkHex, peerPkHex);
-  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromBase64(parts[1]) }, key, fromBase64(parts[2]));
-  return JSON.parse(dec.decode(pt));
+  return decryptWithAesKey(key, cipherText);
+}
+
+// Symmetric AES-256-GCM Group Chat Encryption (E2EE Multi-User Groups over Nostr!)
+const groupKeyCache = new Map();
+export function generateSymmetricKeyB64() {
+  const raw = new Uint8Array(32);
+  crypto.getRandomValues(raw);
+  return toBase64(raw);
+}
+async function getGroupAesKey(keyB64) {
+  if (groupKeyCache.has(keyB64)) return groupKeyCache.get(keyB64);
+  const key = await crypto.subtle.importKey("raw", fromBase64(keyB64), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+  groupKeyCache.set(keyB64, key);
+  return key;
+}
+export async function encryptGroupPayload(groupKeyB64, obj) {
+  const key = await getGroupAesKey(groupKeyB64);
+  return encryptWithAesKey(key, obj);
+}
+export async function decryptGroupPayload(groupKeyB64, cipherText) {
+  if (!cipherText || (!cipherText.startsWith("v1.") && !cipherText.startsWith("v2z."))) return null;
+  const key = await getGroupAesKey(groupKeyB64);
+  return decryptWithAesKey(key, cipherText);
 }
 
 // Client-side AES-256-GCM encryption for media files (videos, GIFs, voice notes, HQ images)

@@ -1,9 +1,9 @@
 // Client-side AES-256-GCM Encrypted Media (Images, GIFs, Videos, Voice Notes, Files)
 // + Blossom BUD-02 Uploader + Real Voice Recorder + Rich Link Embeds
 
-import { APP_CONFIG } from "./config.js?v=3008";
-import { createSignedEvent, decryptMediaBytes, encryptMediaBytes, toBase64 } from "./crypto.js?v=3008";
-import { compressImageFile } from "./storage.js?v=3008";
+import { APP_CONFIG } from "./config.js?v=3009";
+import { createSignedEvent, decryptMediaBytes, encryptMediaBytes, toBase64 } from "./crypto.js?v=3009";
+import { compressImageFile } from "./storage.js?v=3009";
 
 // Cache decrypted blob URLs by encrypted URL or media ID so media never re-downloads
 const decryptedUrlCache = new Map();
@@ -20,8 +20,9 @@ export function classifyFile(file) {
   const name = (file.name || "").toLowerCase();
   if (mime === "image/gif" || name.endsWith(".gif")) return "gif";
   if (mime.startsWith("image/")) return "image";
+  // Check audio BEFORE .webm video extension so audio/webm voice notes NEVER classify as video!
+  if (mime.startsWith("audio/") || /\.(ogg|opus|mp3|wav|m4a|aac|flac)$/.test(name)) return "audio";
   if (mime.startsWith("video/") || /\.(mp4|webm|mov|m4v)$/.test(name)) return "video";
-  if (mime.startsWith("audio/") || /\.(webm|ogg|mp3|wav|m4a)$/.test(name)) return "audio";
   return "file";
 }
 
@@ -37,10 +38,10 @@ function readAsDataUrl(blob) {
 // Prepare & encrypt any media attachment (image, GIF, video, voice note, file)
 // Small files (< 40 KB) go inline E2EE directly inside the Nostr event;
 // Larger files (up to 15 MB) are AES-256-GCM encrypted in browser and uploaded as opaque ciphertext via BUD-02.
-export async function prepareEncryptedMedia(fileOrBlob, skHex, pkHex, { name, durationSec } = {}) {
+export async function prepareEncryptedMedia(fileOrBlob, skHex, pkHex, { name, durationSec, forceKind } = {}) {
   const fileName = name || fileOrBlob.name || "attachment";
   const mime = fileOrBlob.type || "application/octet-stream";
-  const kind = classifyFile({ type: mime, name: fileName });
+  const kind = forceKind || classifyFile({ type: mime, name: fileName });
 
   if (fileOrBlob.size > APP_CONFIG.maxMediaBytes) {
     throw new Error(`File exceeds ${Math.round(APP_CONFIG.maxMediaBytes / 1048576)} MB limit`);

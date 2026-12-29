@@ -1,16 +1,19 @@
-import { APP_CONFIG } from "./config.js?v=3008";
+import { APP_CONFIG } from "./config.js?v=3009";
 import {
   accountKeypairFromCredentials,
   createSignedEvent,
+  decryptGroupPayload,
   decryptPayload,
+  encryptGroupPayload,
   encryptPayload,
+  generateSymmetricKeyB64,
   randomId,
   unlockAdminVault,
   verifyEventId
-} from "./crypto.js?v=3008";
-import { RelayPool } from "./relay.js?v=3008";
-import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3008";
-import { CallManager } from "./call.js?v=3008";
+} from "./crypto.js?v=3009";
+import { RelayPool } from "./relay.js?v=3009";
+import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3009";
+import { CallManager } from "./call.js?v=3009";
 import {
   EMOJI_CATEGORIES,
   EMOJI_DATA,
@@ -18,9 +21,9 @@ import {
   detectShortcodeAtCursor,
   replaceCompletedShortcodes,
   searchEmojis
-} from "./emoji.js?v=3008";
-import { ICONS, refreshDomIcons } from "./icons.js?v=3008";
-import { escapeHtml, renderMarkdown } from "./markdown.js?v=3008";
+} from "./emoji.js?v=3009";
+import { ICONS, refreshDomIcons } from "./icons.js?v=3009";
+import { escapeHtml, renderMarkdown } from "./markdown.js?v=3009";
 import {
   VoiceRecorder,
   classifyFile,
@@ -31,8 +34,8 @@ import {
   getCachedOEmbed,
   prepareEncryptedMedia,
   resolveMediaObjectUrl
-} from "./media.js?v=3008";
-import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3008";
+} from "./media.js?v=3009";
+import { SOUND_PACKS, getActiveSeasonInfo, playTone, startRingback, startRingtone, stopRingback, stopRingtone } from "./sound.js?v=3009";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
@@ -41,6 +44,7 @@ import {
   colorFromString,
   compressImageFile,
   getEffectiveAvatar,
+  getLocalStorageUsageKb,
   loadCustomStickers,
   loadGuestSession,
   loadMessageCache,
@@ -61,7 +65,8 @@ import {
   saveTrashLog,
   serializeAvatarForNetwork,
   wipeGuestSession
-} from "./storage.js?v=3008";
+} from "./storage.js?v=3009";
+import { mountImageEditor } from "./image-editor.js?v=3009";
 import {
   GIF_CATEGORIES,
   STICKER_CATEGORIES,
@@ -72,7 +77,7 @@ import {
   renderStickerImgHtml,
   renderStickerPayloadHtml,
   suggestStickersForText
-} from "./stickers.js?v=3008";
+} from "./stickers.js?v=3009";
 import {
   MOBILE_CODE_KEYS,
   buildExportBundleHtml,
@@ -80,10 +85,10 @@ import {
   computeLineNumbers,
   createStarterProject,
   renderCodePadShell
-} from "./codepad.js?v=3008";
-import { renderQrSvg } from "./qr.js?v=3008";
-import { REAL_GAMES, createLichessMatch, isSafeGameUrl, renderGameInviteHtml } from "./games.js?v=3008";
-import { TRANSLATE_LANGS, recognizeImageText, translateText } from "./ocr.js?v=3008";
+} from "./codepad.js?v=3009";
+import { renderQrSvg } from "./qr.js?v=3009";
+import { REAL_GAMES, createLichessMatch, isSafeGameUrl, renderGameInviteHtml } from "./games.js?v=3009";
+import { TRANSLATE_LANGS, recognizeImageText, translateText } from "./ocr.js?v=3009";
 
 const $ = (id) => document.getElementById(id);
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "🔥", "👀", "🫡"];
@@ -154,6 +159,11 @@ const state = {
   mobileSheetOpen: false,
   lightboxSrc: "",
   lightboxWords: [],
+  lightboxZoom: 1,
+  lightboxPanX: 0,
+  lightboxPanY: 0,
+  lightboxRot: 0,
+  activeModalCleanup: null,
 
   // Message safety: passive rescued snapshots + sound spam cooldown
   rescuedSnapshots: new Map(), // msgId -> snapshot before any delete overwrite
@@ -211,25 +221,43 @@ function scheduleSaveOrderSeq() {
   }, 500);
 }
 
+function sfx(kind) {
+  playTone(kind, state.prefs.sound, state.prefs.soundPack || "auto");
+}
+
+function primeCallAudioElement() {
+  try {
+    const el = $("call-remote-audio");
+    if (!el) return;
+    el.muted = false;
+    el.volume = 1;
+    // Touch audio sink synchronously inside user click gesture so Chromium/Safari never blocks WebRTC output!
+    const p = el.play();
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  } catch {}
+}
+
 function assignMessageSeq(threadKey, msgId, ts, isLiveArrival) {
   let bucket = state.orderSeq[threadKey];
   if (!bucket) {
     bucket = { max: 0, ids: {} };
     state.orderSeq[threadKey] = bucket;
   }
+  const realTs = ts || Date.now();
   if (typeof bucket.ids[msgId] === "number") {
+    // Self-heal any previously inverted sequence stamps (e.g., 04:04 PM stuck above 03:55 PM!)
+    if (ts && Math.abs(bucket.ids[msgId] - ts) > 30_000) {
+      bucket.ids[msgId] = ts;
+      scheduleSaveOrderSeq();
+    }
     if (bucket.ids[msgId] > bucket.max) bucket.max = bucket.ids[msgId];
     return bucket.ids[msgId];
   }
 
-  let seq;
-  if (isLiveArrival) {
-    // Live sent or received message ALWAYS lands strictly at the bottom after existing messages!
-    seq = Math.max(bucket.max + 1, Date.now());
-  } else {
-    // Unseen historical message loaded before EOSE: order by real timestamp
-    seq = ts || Date.now();
-  }
+  // ONLY clamp strictly at the bottom for genuinely real-time live arrivals (within 20s of now).
+  // Historical, slow-relay, or recovered messages ALWAYS sit in their true chronological timestamp slot!
+  const isTrueRealTime = isLiveArrival && Math.abs(Date.now() - realTs) < 20_000;
+  const seq = isTrueRealTime ? Math.max(bucket.max + 1, realTs) : realTs;
   bucket.ids[msgId] = seq;
   if (seq > bucket.max) bucket.max = seq;
 
@@ -283,9 +311,78 @@ function scheduleUiSync(flags = { sidebar: true, topbar: true, unread: true }) {
 // ===================== Helpers =====================
 
 function makeThreadKey(peerPk, threadId = "main") { return `${peerPk}:${threadId}`; }
+function makeGroupThreadKey(groupId) { return `group:${groupId}`; }
+function isGroupThread(key) { return typeof key === "string" && key.startsWith("group:"); }
+function getGroupsMap() {
+  if (state.mode === "admin") {
+    if (!state.prefs.adminGroups) state.prefs.adminGroups = {};
+    return state.prefs.adminGroups;
+  }
+  if (!state.guest.groups) state.guest.groups = {};
+  return state.guest.groups;
+}
+function getGroupByThreadKey(key) {
+  if (!isGroupThread(key)) return null;
+  return getGroupsMap()[key.slice(6)] || null;
+}
+function ensureGroupThread(grp) {
+  if (!grp?.id) return null;
+  const key = makeGroupThreadKey(grp.id);
+  const existing = state.knownThreads.get(key);
+  if (!existing) {
+    state.knownThreads.set(key, {
+      key, peerPk: "group", threadId: grp.id, isGroup: true,
+      title: grp.name || "Group Chat", updatedAt: grp.createdAt || Date.now()
+    });
+  } else if (grp.name) {
+    existing.title = grp.name;
+  }
+  return key;
+}
+function saveGroup(grp, { resubscribe = true } = {}) {
+  if (!grp?.id || !grp?.key) return null;
+  const map = getGroupsMap();
+  const prev = map[grp.id];
+  const mergedMembers = Array.from(new Set([...(prev?.members || []), ...(grp.members || []), activeIdentity().pk])).filter(Boolean);
+  const clean = {
+    id: grp.id,
+    name: String(grp.name || prev?.name || "Group Chat").slice(0, 48),
+    key: grp.key,
+    createdBy: grp.createdBy || prev?.createdBy || activeIdentity().pk,
+    members: mergedMembers,
+    createdAt: prev?.createdAt || grp.createdAt || Date.now()
+  };
+  map[clean.id] = clean;
+  if (state.mode === "admin") savePrefs(state.prefs);
+  else saveGuestSession(state.guest);
+  const key = ensureGroupThread(clean);
+  scheduleVaultSync();
+  if (resubscribe) setupGroupSubscriptions();
+  scheduleUiSync({ sidebar: true, topbar: state.activeThreadKey === key });
+  return key;
+}
+function encodeGroupInvite(grp) {
+  const payload = JSON.stringify({ i: grp.id, n: grp.name, k: grp.key, c: grp.createdBy, m: (grp.members || []).slice(0, 32) });
+  const bytes = new TextEncoder().encode(payload);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function decodeGroupInvite(rawStr) {
+  try {
+    const clean = String(rawStr || "").replace(/^.*#g\//, "").trim();
+    const b64 = clean.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((clean.length + 3) % 4);
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const obj = JSON.parse(new TextDecoder().decode(bytes));
+    if (!obj?.i || !obj?.k) return null;
+    return { id: String(obj.i).slice(0, 24), name: String(obj.n || "Group Chat").slice(0, 48), key: String(obj.k), createdBy: obj.c || "", members: Array.isArray(obj.m) ? obj.m : [], createdAt: Date.now() };
+  } catch { return null; }
+}
 function getKeepThreadKey() { return makeThreadKey(activeIdentity().pk, "keep"); }
 function isKeepThread(key) {
-  if (!key) return false;
+  if (!key || isGroupThread(key)) return false;
   const { peerPk, threadId } = parseThreadKey(key);
   return threadId === "keep" && peerPk === activeIdentity().pk;
 }
@@ -295,9 +392,12 @@ function openKeepMemo() {
   selectThread(key);
 }
 function parseThreadKey(key) {
-  if (!key) return { peerPk: "", threadId: "main" };
+  if (!key) return { peerPk: "", threadId: "main", isGroup: false, groupId: null };
+  if (isGroupThread(key)) return { peerPk: "group", threadId: key.slice(6), isGroup: true, groupId: key.slice(6) };
   const idx = key.indexOf(":");
-  return idx < 0 ? { peerPk: key, threadId: "main" } : { peerPk: key.slice(0, idx), threadId: key.slice(idx + 1) };
+  return idx < 0
+    ? { peerPk: key, threadId: "main", isGroup: false, groupId: null }
+    : { peerPk: key.slice(0, idx), threadId: key.slice(idx + 1), isGroup: false, groupId: null };
 }
 
 function activeIdentity() {
@@ -307,6 +407,8 @@ function activeIdentity() {
       pk: state.admin.pk,
       name: state.prefs.adminName || APP_CONFIG.defaultAdminName,
       bio: state.prefs.adminBio || "",
+      bannerColor: state.prefs.adminBannerColor || "",
+      bannerData: state.prefs.adminBannerData || "",
       profileObj: {
         name: state.prefs.adminName || APP_CONFIG.defaultAdminName,
         avatarType: state.prefs.adminAvatarType,
@@ -322,6 +424,8 @@ function activeIdentity() {
     pk: state.guest.pk,
     name: state.guest.name || state.guest.defaultAlias || "Anonymous",
     bio: state.guest.bio || "",
+    bannerColor: state.guest.bannerColor || "",
+    bannerData: state.guest.bannerData || "",
     profileObj: state.guest
   };
 }
@@ -431,6 +535,10 @@ function copyText(str, label = "Copied") {
 function getThreadTitle(threadKey) {
   if (!threadKey) return "Msg";
   if (isKeepThread(threadKey)) return "Keep Memo";
+  if (isGroupThread(threadKey)) {
+    const grp = getGroupByThreadKey(threadKey);
+    return state.threadMeta.titles[threadKey] || grp?.name || "Group Chat";
+  }
   if (state.threadMeta.titles[threadKey]) return state.threadMeta.titles[threadKey];
   const { peerPk, threadId } = parseThreadKey(threadKey);
   if (state.mode === "admin") {
@@ -493,7 +601,10 @@ function getVisibleThreadKeys() {
   if (state.mode === "guest") {
     for (const t of state.guest.threads) set.add(makeThreadKey(APP_CONFIG.adminPubkey, t.id));
   }
-  return Array.from(set).filter((k) => k !== keepKey && !state.threadMeta.hidden[k]);
+  for (const grp of Object.values(getGroupsMap())) {
+    if (grp?.id) set.add(ensureGroupThread(grp));
+  }
+  return Array.from(set).filter((k) => k && k !== keepKey && !state.threadMeta.hidden[k]);
 }
 
 function ensureKnownThread(peerPk, threadId, title, ts) {
@@ -538,9 +649,15 @@ function persistLocalCache() {
 function hydrateGuestCache() {
   const cached = loadMessageCache();
   for (const [key, arr] of Object.entries(cached)) {
-    const { peerPk, threadId } = parseThreadKey(key);
-    if (!peerPk || !Array.isArray(arr)) continue;
-    ensureKnownThread(peerPk, threadId, null, arr[arr.length - 1]?.ts);
+    if (!Array.isArray(arr)) continue;
+    if (isGroupThread(key)) {
+      const grp = getGroupByThreadKey(key);
+      if (grp) ensureGroupThread(grp);
+    } else {
+      const { peerPk, threadId } = parseThreadKey(key);
+      if (!peerPk) continue;
+      ensureKnownThread(peerPk, threadId, null, arr[arr.length - 1]?.ts);
+    }
     const map = new Map();
     for (const m of arr) {
       if (state.threadMeta.deletedForMe?.[m.id]) continue;
@@ -634,10 +751,254 @@ function setupSubscriptions() {
     { kinds: [APP_CONFIG.kindEphemeral], "#t": [APP_CONFIG.lobbyTag] }
   ], { onEvent: (ev) => handleLobbyEvent(ev) });
 
+  setupGroupSubscriptions();
+
   // Safety fallback so historyLoaded flips true even if slow relays delay EOSE
   setTimeout(() => {
     if (!state.historyLoaded) state.historyLoaded = true;
   }, 3500);
+}
+
+function setupGroupSubscriptions() {
+  pool.unsubscribe("msg-groups");
+  pool.unsubscribe("msg-groups-ephem");
+  const groups = Object.values(getGroupsMap()).filter((g) => g?.id && g?.key);
+  if (!groups.length) return;
+  const tags = groups.map((g) => "5msg-g:" + g.id);
+  pool.subscribe("msg-groups", [
+    { kinds: [APP_CONFIG.kindMessage], "#t": tags, limit: 500 }
+  ], { onEvent: (ev) => handleGroupEvent(ev) });
+  pool.subscribe("msg-groups-ephem", [
+    { kinds: [APP_CONFIG.kindEphemeral], "#t": tags }
+  ], { onEvent: (ev) => handleGroupEphemeral(ev) });
+}
+
+async function publishGroupInviteToPeer(peerPk, grp) {
+  const id = activeIdentity();
+  if (!peerPk || peerPk === id.pk || !grp?.id || !grp?.key) return;
+  try {
+    const ct = await encryptPayload(id.sk, peerPk, {
+      v: 2, type: "group_invite",
+      group: { id: grp.id, name: grp.name, key: grp.key, createdBy: grp.createdBy, members: grp.members, createdAt: grp.createdAt },
+      byName: id.name, ts: Date.now()
+    });
+    const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
+      ["d", `5gi:${grp.id}:${peerPk.slice(0, 10)}`], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
+    ]);
+    await pool.publish(ev, { waitAck: false });
+  } catch {}
+}
+
+async function handleGroupEvent(ev) {
+  if (!(await verifyEventId(ev))) return;
+  const gTag = ev.tags?.find((t) => Array.isArray(t) && t[0] === "t" && typeof t[1] === "string" && t[1].startsWith("5msg-g:"))?.[1];
+  if (!gTag) return;
+  const groupId = gTag.slice(7);
+  const grp = getGroupsMap()[groupId];
+  if (!grp?.key) return;
+
+  let data;
+  try { data = await decryptGroupPayload(grp.key, ev.content); } catch { return; }
+  if (!data || typeof data !== "object") return;
+
+  const id = activeIdentity();
+  const isFromMe = ev.pubkey === id.pk;
+  const key = ensureGroupThread(grp);
+
+  if (ev.pubkey && !grp.members.includes(ev.pubkey)) {
+    grp.members.push(ev.pubkey);
+    if (state.mode === "admin") savePrefs(state.prefs); else saveGuestSession(state.guest);
+  }
+  if (data.senderName || data.senderAvatar) {
+    const prev = state.profiles.get(ev.pubkey) || {};
+    state.profiles.set(ev.pubkey, {
+      ...prev,
+      name: data.senderName || prev.name || "",
+      bio: data.senderBio ?? prev.bio ?? "",
+      avatar: data.senderAvatar ?? prev.avatar ?? null,
+      updatedAt: Math.max(prev.updatedAt || 0, data.ts || ev.created_at * 1000)
+    });
+  }
+
+  // Group Albums / Notes / Code / Reactions / Unsend / Messages
+  if (data.type === "album" && data.albumId) {
+    const amap = getOrCreateThreadAlbums(key);
+    const alb = amap.get(data.albumId) || { id: data.albumId, name: data.name || "Album", byPk: ev.pubkey, byName: data.byName || peerDisplayName(ev.pubkey), ts: data.ts || ev.created_at * 1000, deleted: false, photos: new Map() };
+    if (data.name) alb.name = data.name;
+    if (data.deleted) alb.deleted = true;
+    amap.set(data.albumId, alb);
+    if (key === state.activeThreadKey) { updateChatViewCounts(); if (state.chatView === "albums") renderAlbumsView(); }
+    return;
+  }
+  if (data.type === "album_photo" && data.albumId && data.photoId) {
+    const amap = getOrCreateThreadAlbums(key);
+    let alb = amap.get(data.albumId);
+    if (!alb) { alb = { id: data.albumId, name: data.albumName || "Shared Album", byPk: ev.pubkey, byName: data.byName || peerDisplayName(ev.pubkey), ts: data.ts || ev.created_at * 1000, deleted: false, photos: new Map() }; amap.set(data.albumId, alb); }
+    if (data.deleted) alb.photos.delete(data.photoId);
+    else alb.photos.set(data.photoId, { id: data.photoId, media: data.media, caption: data.caption || "", byPk: ev.pubkey, byName: data.byName || peerDisplayName(ev.pubkey), ts: data.ts || ev.created_at * 1000 });
+    if (key === state.activeThreadKey) { updateChatViewCounts(); if (state.chatView === "albums") renderAlbumsView(); }
+    return;
+  }
+  if (data.type === "note" && data.noteId) {
+    const nmap = getOrCreateThreadNotes(key);
+    const note = nmap.get(data.noteId) || { id: data.noteId, title: "", body: "", media: null, byPk: ev.pubkey, byName: data.byName || peerDisplayName(ev.pubkey), ts: data.ts || ev.created_at * 1000, deleted: false, comments: new Map(), reactions: new Map() };
+    if (data.deleted) note.deleted = true;
+    else { note.title = data.title || ""; note.body = data.body || ""; if (data.media !== undefined) note.media = data.media; }
+    nmap.set(data.noteId, note);
+    if (key === state.activeThreadKey) { updateChatViewCounts(); if (state.chatView === "notes") renderNotesView(); }
+    return;
+  }
+  if (data.type === "note_comment" && data.noteId && data.commentId) {
+    const nmap = getOrCreateThreadNotes(key);
+    let note = nmap.get(data.noteId);
+    if (!note) { note = { id: data.noteId, title: "", body: "", media: null, byPk: ev.pubkey, byName: peerDisplayName(ev.pubkey), ts: data.ts || ev.created_at * 1000, deleted: false, comments: new Map(), reactions: new Map() }; nmap.set(data.noteId, note); }
+    note.comments.set(data.commentId, { id: data.commentId, byPk: ev.pubkey, byName: data.byName || peerDisplayName(ev.pubkey), text: data.text || "", ts: data.ts || ev.created_at * 1000 });
+    if (key === state.activeThreadKey && state.chatView === "notes") renderNotesView();
+    return;
+  }
+  if (data.type === "note_react" && data.noteId) {
+    const note = getOrCreateThreadNotes(key).get(data.noteId);
+    if (note) {
+      if (data.emoji) note.reactions.set(ev.pubkey, data.emoji);
+      else note.reactions.delete(ev.pubkey);
+      if (key === state.activeThreadKey && state.chatView === "notes") renderNotesView();
+    }
+    return;
+  }
+  if (data.type === "code_file" && data.fileId) {
+    const proj = getOrCreateCodeProject(key);
+    const prev = proj.files.get(data.fileId);
+    const ts = data.ts || ev.created_at * 1000;
+    if (!prev || ts >= (prev.updatedAt || 0)) {
+      proj.files.set(data.fileId, { id: data.fileId, name: data.name || prev?.name || data.fileId, content: typeof data.content === "string" ? data.content : (prev?.content || ""), deleted: !!data.deleted, updatedAt: ts, byName: data.byName || peerDisplayName(ev.pubkey) });
+      if (key === state.activeThreadKey) { if (!isFromMe) flashCodeLiveDot(); if (state.chatView === "code") syncRemoteCodeIntoEditor(proj, data.fileId, isFromMe); }
+    }
+    return;
+  }
+  if (data.type === "code_commit" && data.commitId) {
+    const proj = getOrCreateCodeProject(key);
+    proj.commits.set(data.commitId, { id: data.commitId, msg: data.msg || "Snapshot", byName: data.byName || peerDisplayName(ev.pubkey), ts: data.ts || ev.created_at * 1000, files: Array.isArray(data.files) ? data.files : [] });
+    if (key === state.activeThreadKey && state.chatView === "code") renderCodeView();
+    return;
+  }
+  if (data.type === "react" && data.msgId) {
+    let rmap = state.reactions.get(data.msgId);
+    if (!rmap) { rmap = new Map(); state.reactions.set(data.msgId, rmap); }
+    if (data.emoji) rmap.set(ev.pubkey, data.emoji);
+    else rmap.delete(ev.pubkey);
+    patchMessageReactions(data.msgId);
+    return;
+  }
+  if (data.type === "deleted" && data.id) {
+    const existing = state.messagesByThread.get(key)?.get(data.id);
+    if (existing) {
+      if (!existing.unsent && (existing.text || existing.gif || existing.sticker || existing.game || existing.media)) {
+        state.rescuedSnapshots.set(existing.id, { ...existing });
+      }
+      existing.unsent = true;
+      existing.unsentBy = data.unsentBy || existing.senderName || peerDisplayName(ev.pubkey);
+      existing.text = ""; existing.media = null; existing.gif = null; existing.sticker = null; existing.game = null;
+      invalidateThreadSort(key);
+      if (state.mode === "guest") persistLocalCache();
+      scheduleUiSync({ sidebar: true, unread: true });
+      if (key === state.activeThreadKey) {
+        const el = dom.nodes.get(data.id);
+        if (el) {
+          const fresh = buildMessageElement(existing, { isGrouped: el.classList.contains("grouped"), hasNext: el.classList.contains("has-next"), animate: false });
+          el.replaceWith(fresh);
+          dom.nodes.set(data.id, fresh);
+        }
+      }
+    }
+    return;
+  }
+  if (data.type === "msg") {
+    const ts = data.ts || ev.created_at * 1000;
+    const msgId = data.id || ev.id;
+    const kt = state.knownThreads.get(key);
+    if (kt && ts > kt.updatedAt) kt.updatedAt = ts;
+    let map = state.messagesByThread.get(key);
+    if (!map) { map = new Map(); state.messagesByThread.set(key, map); }
+    if (state.threadMeta.deletedForMe?.[msgId]) return;
+
+    const prevMsg = map.get(msgId);
+    const isFreshLive = !prevMsg && state.historyLoaded;
+    const seq = prevMsg ? prevMsg.seq : assignMessageSeq(key, msgId, ts, isFreshLive);
+    const msgObj = {
+      id: msgId, eventId: ev.id, threadKey: key, fromPk: ev.pubkey,
+      isAdmin: ev.pubkey === APP_CONFIG.adminPubkey,
+      senderName: data.senderName || peerDisplayName(ev.pubkey),
+      text: data.text || "", media: data.media || null, gif: data.gif || null,
+      sticker: data.sticker || null, game: data.game || null,
+      silent: !!data.silent, unsent: false, replyTo: data.replyTo || null,
+      ts: prevMsg ? prevMsg.ts : ts, seq, editedAt: data.editedAt || prevMsg?.editedAt || null, status: "delivered"
+    };
+    map.set(msgId, msgObj);
+    invalidateThreadSort(key);
+    if (state.mode === "guest") persistLocalCache();
+
+    if (isFreshLive && !isFromMe) {
+      state.presence.set(ev.pubkey, Date.now());
+      state.typing.delete(key);
+      const nowMs = Date.now();
+      if (Math.abs(nowMs - msgObj.ts) < 60_000 && !msgObj.silent && !state.threadMeta.muted[key] && (nowMs - state.lastReceiveToneAt > 500)) {
+        state.lastReceiveToneAt = nowMs;
+        sfx("receive");
+      }
+      if (key === state.activeThreadKey && document.visibilityState === "visible") {
+        if (isNearBottom()) markThreadRead(key, true);
+        else state.unreadWhileScrolled++;
+      }
+    }
+    scheduleUiSync({ unread: true, sidebar: true, topbar: key === state.activeThreadKey });
+    if (key === state.activeThreadKey) {
+      renderTyping();
+      if (prevMsg) patchMessageNode(msgObj);
+      else if (state.historyLoaded && dom.threadKey === key) appendMessageSmooth(msgObj, { scrollIfNearBottom: true });
+      else if (!state.historyLoaded) scheduleInitialStreamRender();
+      if (state.inspectorOpen) renderInspector();
+    }
+  }
+}
+
+async function handleGroupEphemeral(ev) {
+  const id = activeIdentity();
+  if (!ev?.pubkey || ev.pubkey === id.pk) return;
+  const gTag = ev.tags?.find((t) => Array.isArray(t) && t[0] === "t" && typeof t[1] === "string" && t[1].startsWith("5msg-g:"))?.[1];
+  if (!gTag) return;
+  const grp = getGroupsMap()[gTag.slice(7)];
+  if (!grp?.key) return;
+  let data;
+  try { data = await decryptGroupPayload(grp.key, ev.content); } catch { return; }
+  if (!data) return;
+  const key = makeGroupThreadKey(grp.id);
+  state.presence.set(ev.pubkey, Date.now());
+  if (data.type === "typing") {
+    if (data.state === "paused") state.typing.delete(key);
+    else {
+      state.typing.set(key, { name: data.name || peerDisplayName(ev.pubkey), kind: data.state === "recording" ? "recording" : "composing", untilMs: Date.now() + 4500 });
+      setTimeout(() => { renderTyping(); scheduleUiSync({ topbar: true, sidebar: true }); }, 4650);
+    }
+    renderTyping();
+    scheduleUiSync({ topbar: true, sidebar: true });
+  } else if (data.type === "read") {
+    let rmap = state.readReceipts.get(key);
+    if (!rmap) { rmap = new Map(); state.readReceipts.set(key, rmap); }
+    const prev = rmap.get(ev.pubkey) || 0;
+    if ((data.upToTs || 0) > prev) {
+      rmap.set(ev.pubkey, data.upToTs);
+      if (key === state.activeThreadKey) patchAllSeenTicks(key);
+    }
+  } else if (data.type === "code_sync" && data.fileId) {
+    const proj = getOrCreateCodeProject(key);
+    const prev = proj.files.get(data.fileId);
+    proj.files.set(data.fileId, { id: data.fileId, name: data.name || prev?.name || data.fileId, content: typeof data.content === "string" ? data.content : (prev?.content || ""), deleted: false, updatedAt: data.ts || Date.now(), byName: data.byName || peerDisplayName(ev.pubkey) });
+    proj.peerCursor = { name: data.byName || data.name || peerDisplayName(ev.pubkey), file: data.fileName || data.fileId, line: Number(data.line) || 1, untilMs: Date.now() + 5000 };
+    if (key === state.activeThreadKey) {
+      flashCodeLiveDot();
+      if (state.chatView === "code") { syncRemoteCodeIntoEditor(proj, data.fileId, false); updateCodeCollabPill(proj); }
+    }
+  }
 }
 
 async function handleLobbyEvent(ev) {
@@ -651,6 +1012,8 @@ async function handleLobbyEvent(ev) {
     name: String(data.name || `User-${ev.pubkey.slice(0, 5)}`).slice(0, 36),
     bio: String(data.bio || "").slice(0, 120),
     avatar: data.avatar || null,
+    bannerColor: data.bannerColor || "",
+    bannerData: data.bannerData || "",
     lastSeen: Date.now()
   };
   state.onlineLobby.set(ev.pubkey, entry);
@@ -662,6 +1025,8 @@ async function handleLobbyEvent(ev) {
     name: entry.name || prev.name,
     bio: entry.bio ?? prev.bio,
     avatar: entry.avatar ?? prev.avatar,
+    bannerColor: entry.bannerColor || prev.bannerColor || "",
+    bannerData: entry.bannerData || prev.bannerData || "",
     updatedAt: Math.max(prev.updatedAt || 0, Date.now())
   });
 
@@ -677,6 +1042,8 @@ async function broadcastLobbyPresence() {
     name: id.name.slice(0, 36),
     bio: (id.bio || "").slice(0, 120),
     avatar: serializeAvatarForNetwork(id.profileObj),
+    bannerColor: id.bannerColor || "",
+    bannerData: (id.bannerData && id.bannerData.length < 18000) ? id.bannerData : "",
     ts: Date.now()
   });
   try {
@@ -696,9 +1063,11 @@ async function syncAccountVault() {
   const snapshot = {
     v: 2,
     name: id.name, bio: id.bio,
+    bannerColor: id.bannerColor || "", bannerData: id.bannerData || "",
     avatarType: id.profileObj.avatarType, avatarColor: id.profileObj.avatarColor,
     avatarEmoji: id.profileObj.avatarEmoji, avatarUrl: id.profileObj.avatarUrl, avatarData: id.profileObj.avatarData,
     friends: getFriendsMap(),
+    groups: getGroupsMap(),
     savedMessages: state.guest.savedMessages || [],
     pinned: state.threadMeta.pinned,
     titles: state.threadMeta.titles,
@@ -708,6 +1077,7 @@ async function syncAccountVault() {
       theme: state.prefs.theme,
       density: state.prefs.density,
       sound: state.prefs.sound,
+      soundPack: state.prefs.soundPack || "auto",
       privacyBlur: !!state.prefs.privacyBlur,
       stealthTitle: !!state.prefs.stealthTitle,
       enterToSend: state.prefs.enterToSend !== false,
@@ -746,9 +1116,12 @@ async function handleAccountVaultEvent(ev) {
     updateHubRightPane();
   }
 
+  let addedGroup = false;
   if (state.mode === "guest") {
     if (snap.name && !state.guest.name) state.guest.name = snap.name;
     if (snap.bio && !state.guest.bio) state.guest.bio = snap.bio;
+    if (snap.bannerColor && !state.guest.bannerColor) state.guest.bannerColor = snap.bannerColor;
+    if (snap.bannerData && !state.guest.bannerData) state.guest.bannerData = snap.bannerData;
     if (snap.avatarType && !state.guest.customized) {
       Object.assign(state.guest, {
         avatarType: snap.avatarType, avatarColor: snap.avatarColor || state.guest.avatarColor,
@@ -757,6 +1130,16 @@ async function handleAccountVaultEvent(ev) {
       });
     }
     state.guest.friends = { ...(snap.friends || {}), ...(state.guest.friends || {}) };
+    if (snap.groups) {
+      for (const [gid, g] of Object.entries(snap.groups)) {
+        if (!state.guest.groups?.[gid] && g?.id && g?.key) {
+          state.guest.groups = state.guest.groups || {};
+          state.guest.groups[gid] = g;
+          ensureGroupThread(g);
+          addedGroup = true;
+        }
+      }
+    }
     if (Array.isArray(snap.savedMessages) && snap.savedMessages.length) {
       const merged = new Map();
       for (const m of [...snap.savedMessages, ...(state.guest.savedMessages || [])]) merged.set(m.id, m);
@@ -765,8 +1148,21 @@ async function handleAccountVaultEvent(ev) {
     saveGuestSession(state.guest);
   } else {
     state.prefs.adminFriends = { ...(snap.friends || {}), ...(state.prefs.adminFriends || {}) };
+    if (snap.bannerColor && !state.prefs.adminBannerColor) state.prefs.adminBannerColor = snap.bannerColor;
+    if (snap.bannerData && !state.prefs.adminBannerData) state.prefs.adminBannerData = snap.bannerData;
+    if (snap.groups) {
+      state.prefs.adminGroups = state.prefs.adminGroups || {};
+      for (const [gid, g] of Object.entries(snap.groups)) {
+        if (!state.prefs.adminGroups[gid] && g?.id && g?.key) {
+          state.prefs.adminGroups[gid] = g;
+          ensureGroupThread(g);
+          addedGroup = true;
+        }
+      }
+    }
     savePrefs(state.prefs);
   }
+  if (addedGroup) setupGroupSubscriptions();
   state.threadMeta.pinned = { ...(snap.pinned || {}), ...state.threadMeta.pinned };
   state.threadMeta.titles = { ...(snap.titles || {}), ...state.threadMeta.titles };
   const localClearAt = state.threadMeta.deletedForMeClearedAt || 0;
@@ -844,6 +1240,16 @@ async function handleIncomingEvent(ev) {
 
   const isFromMe = ev.pubkey === id.pk;
 
+  if (data.type === "group_invite" && data.group?.id && data.group?.key) {
+    const existed = !!getGroupsMap()[data.group.id];
+    saveGroup(data.group);
+    if (!existed && state.historyLoaded && !isFromMe) {
+      sfx("receive");
+      toast(`Added to group "${data.group.name || "Group Chat"}"`);
+    }
+    return;
+  }
+
   if (data.type === "profile") {
     const prev = state.profiles.get(ev.pubkey) || {};
     const updatedAt = data.ts || ev.created_at * 1000;
@@ -852,6 +1258,8 @@ async function handleIncomingEvent(ev) {
         name: data.name || prev.name || "",
         bio: data.bio ?? prev.bio ?? "",
         avatar: data.avatar ?? prev.avatar ?? null,
+        bannerColor: data.bannerColor ?? prev.bannerColor ?? "",
+        bannerData: data.bannerData ?? prev.bannerData ?? "",
         meta: state.mode === "admin" ? (data.meta || prev.meta || null) : null,
         updatedAt
       });
@@ -1071,8 +1479,8 @@ async function handleIncomingEvent(ev) {
     invalidateThreadSort(key);
 
     if (state.mode === "guest") persistLocalCache();
-    if (state.mode === "admin" && !state.activeThreadKey) {
-      if (!applyPendingDeepLink()) state.activeThreadKey = key;
+    if (state.mode === "admin" && !state.activeThreadKey && state.pendingDeepLink) {
+      applyPendingDeepLink();
     }
 
     if (isFreshLive && !isFromMe) {
@@ -1084,7 +1492,7 @@ async function handleIncomingEvent(ev) {
       const isTrulyRecent = Math.abs(nowMs - msgObj.ts) < 60_000;
       if (isTrulyRecent && !msgObj.silent && !state.threadMeta.muted[key] && (nowMs - state.lastReceiveToneAt > 500)) {
         state.lastReceiveToneAt = nowMs;
-        playTone("receive", state.prefs.sound);
+        sfx("receive");
       }
       if (key === state.activeThreadKey && document.visibilityState === "visible") {
         if (isNearBottom()) markThreadRead(key, true);
@@ -1193,6 +1601,8 @@ async function publishProfileTo(targetPk) {
     v: 2, type: "profile",
     name: id.name, bio: id.bio || "",
     avatar: serializeAvatarForNetwork(id.profileObj),
+    bannerColor: id.bannerColor || "",
+    bannerData: (id.bannerData && id.bannerData.length < 24000) ? id.bannerData : "",
     meta: isTargetAdmin ? (state.visitorMeta || null) : null,
     ts: Date.now()
   };
@@ -1215,11 +1625,39 @@ async function sendDirectEphemeral(targetPk, body) {
 
 async function sendThreadEphemeral(threadKey, body) {
   if (!threadKey) return;
+  if (isGroupThread(threadKey)) {
+    const grp = getGroupByThreadKey(threadKey);
+    if (!grp?.key) return;
+    const id = activeIdentity();
+    try {
+      const ct = await encryptGroupPayload(grp.key, { ...body, name: id.name, ts: Date.now() });
+      const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindEphemeral, ct, [["t", "5msg-g:" + grp.id]]);
+      await pool.publish(ev, { waitAck: false });
+    } catch {}
+    return;
+  }
   const { peerPk, threadId } = parseThreadKey(threadKey);
   await sendDirectEphemeral(peerPk, { ...body, threadId });
 }
 
 // ===================== Instant 0ms Sending, Editing, Unsending, Reactions =====================
+
+async function buildEncryptedThreadEvent(threadKey, dTag, payloadObj) {
+  const id = activeIdentity();
+  if (isGroupThread(threadKey)) {
+    const grp = getGroupByThreadKey(threadKey);
+    if (!grp?.key) throw new Error("Missing group key");
+    const ct = await encryptGroupPayload(grp.key, payloadObj);
+    return createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
+      ["d", dTag], ["t", "5msg-g:" + grp.id]
+    ]);
+  }
+  const { peerPk } = parseThreadKey(threadKey);
+  const ct = await encryptPayload(id.sk, peerPk, payloadObj);
+  return createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
+    ["d", dTag], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
+  ]);
+}
 
 async function sendMessage(rawText, overrideMedia = null, opts = {}) {
   closeShortcodePopup();
@@ -1254,7 +1692,7 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
   }
 
   const key = state.activeThreadKey;
-  const { peerPk, threadId } = parseThreadKey(key);
+  const { peerPk, threadId, isGroup } = parseThreadKey(key);
   const isKeep = isKeepThread(key);
   const id = activeIdentity();
   const msgId = randomId(16);
@@ -1262,7 +1700,7 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
   const isSilent = typeof opts.silent === "boolean" ? opts.silent : !!state.prefs.silentDefault;
 
   let threadTitle = getThreadTitle(key);
-  if (!isKeep && state.mode === "guest" && peerPk === APP_CONFIG.adminPubkey && threadTitle.startsWith("Direct with ")) {
+  if (!isKeep && !isGroup && state.mode === "guest" && peerPk === APP_CONFIG.adminPubkey && threadTitle.startsWith("Direct with ")) {
     const auto = (text || pendingFile?.name || (opts.game ? opts.game.name : (opts.gif ? (opts.gif.title || "GIF") : (opts.sticker ? (opts.sticker.title || "Sticker") : "Media")))).replace(/\s+/g, " ").trim().slice(0, 42);
     threadTitle = auto;
     const localT = state.guest.threads.find((t) => t.id === threadId);
@@ -1304,7 +1742,12 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
   renderStaging();
   updateSendButton();
 
-  ensureKnownThread(peerPk, threadId, threadTitle, ts);
+  if (isGroup) {
+    const kt = state.knownThreads.get(key);
+    if (kt) kt.updatedAt = ts;
+  } else {
+    ensureKnownThread(peerPk, threadId, threadTitle, ts);
+  }
   let map = state.messagesByThread.get(key);
   if (!map) { map = new Map(); state.messagesByThread.set(key, map); }
 
@@ -1334,7 +1777,7 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
   saveThreadMeta(state.threadMeta);
   if (state.mode === "guest") persistLocalCache();
 
-  if (!isSilent) playTone("send", state.prefs.sound);
+  if (!isSilent) sfx("send");
   else toast("Sent silently (no alert)", 1600);
   scheduleUiSync({ sidebar: true });
   appendMessageSmooth(msgObj, { forceScroll: true });
@@ -1344,12 +1787,13 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
     sendThreadEphemeral(key, { type: "typing", state: "paused" });
   }
 
-  const isToAdmin = !isKeep && state.mode === "guest" && peerPk === APP_CONFIG.adminPubkey;
+  const isToAdmin = !isKeep && !isGroup && state.mode === "guest" && peerPk === APP_CONFIG.adminPubkey;
   const cachedMeta = isToAdmin ? state.visitorMeta : null;
 
   const payload = {
     v: 2, vBuild: APP_CONFIG.build, type: "msg", id: msgId, threadId, threadTitle,
     senderName: id.name, senderBio: id.bio || "",
+    senderAvatar: isGroup ? serializeAvatarForNetwork(id.profileObj) : undefined,
     text, media: preparedMedia, gif: opts.gif || null, sticker: opts.sticker || null, game: opts.game || null,
     silent: isSilent, replyTo,
     meta: cachedMeta,
@@ -1358,15 +1802,12 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
 
   let signedEvent = null;
   try {
-    const ct = await encryptPayload(id.sk, peerPk, payload);
-    signedEvent = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
-      ["d", "5m:" + msgId], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
-    ]);
+    signedEvent = await buildEncryptedThreadEvent(key, "5m:" + msgId, payload);
 
     const pubPromise = pool.publish(signedEvent, { waitAck: true, timeoutMs: 4500 });
 
-    if (!isKeep) {
-      const syncSig = `${id.pk}:${id.name}:${id.bio}:${serializeAvatarForNetwork(id.profileObj)}:${peerPk}`;
+    if (!isKeep && !isGroup) {
+      const syncSig = `${id.pk}:${id.name}:${id.bio}:${id.bannerColor}:${id.bannerData?.length || 0}:${serializeAvatarForNetwork(id.profileObj)}:${peerPk}`;
       if (!state.syncedProfilesTo.has(syncSig)) {
         state.syncedProfilesTo.add(syncSig);
         publishProfileTo(peerPk).catch(() => {});
@@ -1455,14 +1896,11 @@ async function commitEditMessage(threadKey, msgId, newText) {
   toast("Message edited");
 
   try {
-    const ct = await encryptPayload(id.sk, peerPk, {
+    const ev = await buildEncryptedThreadEvent(threadKey, "5m:" + msgId, {
       v: 2, type: "msg", id: msgId, threadId, threadTitle: getThreadTitle(threadKey),
       senderName: id.name, text: newText, media: m.media || null, replyTo: m.replyTo || null,
       ts: m.ts, editedAt
     });
-    const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
-      ["d", "5m:" + msgId], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
-    ]);
     await pool.publish(ev, { waitAck: false });
   } catch {}
 }
@@ -1529,15 +1967,12 @@ async function restoreUnsentMessage(snapshot) {
   if (key === state.activeThreadKey) rebuildMessageStream(false);
   toast("Message restored");
   try {
-    const ct = await encryptPayload(id.sk, peerPk, {
+    const ev = await buildEncryptedThreadEvent(key, "5m:" + restored.id, {
       v: 2, vBuild: APP_CONFIG.build, type: "msg", id: restored.id, threadId, threadTitle: getThreadTitle(key),
       senderName: id.name, text: restored.text, media: restored.media || null,
       gif: restored.gif || null, sticker: restored.sticker || null, game: restored.game || null,
       replyTo: restored.replyTo || null, ts: restored.ts, editedAt: restored.editedAt || null
     });
-    const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
-      ["d", "5m:" + restored.id], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
-    ]);
     const res = await pool.publish(ev, { waitAck: true, timeoutMs: 4500 });
     restored.status = res.ok ? "delivered" : "failed";
     patchMessageNode(restored);
@@ -1549,7 +1984,7 @@ function canUnsendMessage(m) {
 }
 
 // LINE-style "Delete (For Me)" — removes message ONLY from your screen (persists across reloads!)
-function deleteMessageForMe(msgId, { silentToast = false } = {}) {
+function deleteMessageForMe(msgId, { silentToast = false, skipDomRebuild = false } = {}) {
   if (!state.activeThreadKey) return;
   const key = state.activeThreadKey;
   const map = state.messagesByThread.get(key);
@@ -1567,15 +2002,15 @@ function deleteMessageForMe(msgId, { silentToast = false } = {}) {
   invalidateThreadSort(key);
   if (state.mode === "guest") persistLocalCache();
   scheduleUiSync({ sidebar: true, unread: true });
-  removeMessageNodeSmooth(msgId);
+  if (!skipDomRebuild) removeMessageNodeSmooth(msgId);
   if (!silentToast) toast("Deleted for you only");
 }
 
 // LINE-style "Unsend (For Everyone within 24h)" — wipes content on BOTH screens with Undo!
-async function unsendMessage(msgId, { offerUndo = true, silentToast = false } = {}) {
+async function unsendMessage(msgId, { offerUndo = true, silentToast = false, skipDomRebuild = false } = {}) {
   if (!state.activeThreadKey) return null;
   const key = state.activeThreadKey;
-  const { peerPk, threadId } = parseThreadKey(key);
+  const { threadId } = parseThreadKey(key);
   const id = activeIdentity();
   const map = state.messagesByThread.get(key);
   const existing = map?.get(msgId);
@@ -1602,11 +2037,13 @@ async function unsendMessage(msgId, { offerUndo = true, silentToast = false } = 
   invalidateThreadSort(key);
   if (state.mode === "guest") persistLocalCache();
   scheduleUiSync({ sidebar: true });
-  const el = dom.nodes.get(msgId);
-  if (el) {
-    const fresh = buildMessageElement(existing, { isGrouped: el.classList.contains("grouped"), hasNext: el.classList.contains("has-next"), animate: false });
-    el.replaceWith(fresh);
-    dom.nodes.set(msgId, fresh);
+  if (!skipDomRebuild) {
+    const el = dom.nodes.get(msgId);
+    if (el) {
+      const fresh = buildMessageElement(existing, { isGrouped: el.classList.contains("grouped"), hasNext: el.classList.contains("has-next"), animate: false });
+      el.replaceWith(fresh);
+      dom.nodes.set(msgId, fresh);
+    }
   }
 
   if (!silentToast) {
@@ -1621,10 +2058,7 @@ async function unsendMessage(msgId, { offerUndo = true, silentToast = false } = 
   }
 
   try {
-    const ct = await encryptPayload(id.sk, peerPk, { v: 2, type: "deleted", id: msgId, threadId, unsentBy: id.name, ts: Date.now() });
-    const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
-      ["d", "5m:" + msgId], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
-    ]);
+    const ev = await buildEncryptedThreadEvent(key, "5m:" + msgId, { v: 2, type: "deleted", id: msgId, threadId, unsentBy: id.name, ts: Date.now() });
     await pool.publish(ev, { waitAck: false });
   } catch {}
   return snapshot;
@@ -1674,6 +2108,8 @@ function setMsgBulkSelected(msgId, selected) {
 
 async function executeBulkDelete(key, ids) {
   const map = state.messagesByThread.get(key);
+  const scrollEl = $("message-scroll");
+  const savedScrollTop = scrollEl ? scrollEl.scrollTop : 0;
   clearBulkSelection();
 
   const unsentSnapshots = [];
@@ -1682,15 +2118,20 @@ async function executeBulkDelete(key, ids) {
     const m = map?.get(mid);
     if (!m) continue;
     if (canUnsendMessage(m)) {
-      const snap = await unsendMessage(mid, { offerUndo: false, silentToast: true });
+      const snap = await unsendMessage(mid, { offerUndo: false, silentToast: true, skipDomRebuild: true });
       if (snap) unsentSnapshots.push(snap);
     } else {
-      deleteMessageForMe(mid, { silentToast: true });
+      deleteMessageForMe(mid, { silentToast: true, skipDomRebuild: true });
       localCount++;
     }
   }
   const total = unsentSnapshots.length + localCount;
   if (!total) return;
+  // Single clean batched DOM rebuild preserving scroll position (ZERO violent scroll jump!)
+  if (key === state.activeThreadKey) {
+    rebuildMessageStream(false);
+    if (scrollEl) scrollEl.scrollTop = Math.min(savedScrollTop, scrollEl.scrollHeight);
+  }
   if (unsentSnapshots.length > 0) {
     toast(`Deleted ${total} message${total === 1 ? "" : "s"}`, 6000, {
       actionLabel: "Undo",
@@ -1945,7 +2386,7 @@ async function forwardMessageToThread(targetKey, msg) {
   const fwdMedia = msg.media ? { ...msg.media } : null;
   const fwdGif = msg.gif ? { ...msg.gif } : null;
   const fwdSticker = msg.sticker ? { ...msg.sticker } : null;
-  ensureKnownThread(peerPk, threadId, getThreadTitle(targetKey), ts);
+  if (!isGroupThread(targetKey)) ensureKnownThread(peerPk, threadId, getThreadTitle(targetKey), ts);
   let map = state.messagesByThread.get(targetKey);
   if (!map) { map = new Map(); state.messagesByThread.set(targetKey, map); }
   const seq = assignMessageSeq(targetKey, msgId, ts, true);
@@ -1959,13 +2400,10 @@ async function forwardMessageToThread(targetKey, msg) {
   selectThread(targetKey);
   toast(`Forwarded to ${getThreadTitle(targetKey)}`);
   try {
-    const ct = await encryptPayload(id.sk, peerPk, {
+    const ev = await buildEncryptedThreadEvent(targetKey, "5m:" + msgId, {
       v: 2, vBuild: APP_CONFIG.build, type: "msg", id: msgId, threadId, threadTitle: getThreadTitle(targetKey),
       senderName: id.name, senderBio: id.bio || "", text: fwdText, media: fwdMedia, gif: fwdGif, sticker: fwdSticker, replyTo: null, ts
     });
-    const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
-      ["d", "5m:" + msgId], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
-    ]);
     const res = await pool.publish(ev, { waitAck: true, timeoutMs: 4500 });
     msgObj.status = res.ok ? "delivered" : "failed";
     if (!res.ok) state.retryOutbox.set(msgId, { event: ev, msgObj, retries: 0 });
@@ -1979,7 +2417,6 @@ async function forwardMessageToThread(targetKey, msg) {
 async function sendReaction(msgId, emoji) {
   if (!state.activeThreadKey) return;
   const id = activeIdentity();
-  const { peerPk } = parseThreadKey(state.activeThreadKey);
   let rmap = state.reactions.get(msgId);
   if (!rmap) { rmap = new Map(); state.reactions.set(msgId, rmap); }
   const nextEmoji = rmap.get(id.pk) === emoji ? "" : emoji;
@@ -1987,10 +2424,7 @@ async function sendReaction(msgId, emoji) {
   else rmap.delete(id.pk);
   patchMessageReactions(msgId);
   try {
-    const ct = await encryptPayload(id.sk, peerPk, { v: 2, type: "react", msgId, emoji: nextEmoji, ts: Date.now() });
-    const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
-      ["d", `5r:${msgId}:${id.pk.slice(0, 10)}`], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
-    ]);
+    const ev = await buildEncryptedThreadEvent(state.activeThreadKey, `5r:${msgId}:${id.pk.slice(0, 10)}`, { v: 2, type: "react", msgId, emoji: nextEmoji, ts: Date.now() });
     await pool.publish(ev, { waitAck: false });
   } catch {}
 }
@@ -2048,8 +2482,12 @@ function buildInlineMetaHtml(m, isOut, readCount) {
   if (isOut) {
     if (m.status === "sending") tick = `<span class="msg-tick">…</span>`;
     else if (m.status === "failed") tick = `<button class="msg-tick failed" type="button" data-retry-msg="${escapeHtml(m.id)}" title="Click to retry">! Retry</button>`;
-    else if (readCount > 0) tick = `<span class="msg-read-count" title="Read by ${readCount}">Read ${readCount}</span><span class="msg-tick seen" title="Seen">${ICONS.checks(12)}</span>`;
-    else tick = `<span class="msg-tick" title="Delivered">${ICONS.check(12)}</span>`;
+    else if (readCount > 0) {
+      const showCount = isGroupThread(m.threadKey) || readCount > 1;
+      tick = `<span class="msg-tick seen" title="Seen${showCount ? ` by ${readCount}` : ""}">${ICONS.checks(14)}${showCount ? `<span class="msg-read-num">${readCount}</span>` : ""}</span>`;
+    } else {
+      tick = `<span class="msg-tick" title="Delivered">${ICONS.check(13)}</span>`;
+    }
   }
   const silentIc = m.silent ? `<span class="msg-silent-ic" title="Sent silently">${ICONS.bellOff(11)}</span>` : "";
   return `${silentIc}${m.editedAt ? "<span>edited</span>" : ""}<span>${formatTime(m.ts)}</span>${tick}`;
@@ -2163,12 +2601,13 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
   const hasBlockContent = !!(mediaHtml || embedHtml || gifHtml || stickerHtml || gameHtml);
 
   const el = document.createElement("article");
-  el.className = `msg-row ${isOut ? "outgoing" : "incoming"}${isGrouped ? " grouped" : ""}${hasNext ? " has-next" : ""}${animate ? " is-entering" : ""}${isHit ? " search-hit" : ""}${isSelected ? " bulk-selected" : ""}`;
+  const isGrpMsg = isGroupThread(m.threadKey);
+  el.className = `msg-row ${isOut ? "outgoing" : "incoming"}${isGrpMsg ? " is-group-msg" : ""}${isGrouped ? " grouped" : ""}${hasNext ? " has-next" : ""}${animate ? " is-entering" : ""}${isHit ? " search-hit" : ""}${isSelected ? " bulk-selected" : ""}`;
   el.dataset.msgId = m.id;
   el.innerHTML = `
     <div class="msg-swipe-ind" aria-hidden="true">${ICONS.reply(14)}</div>
     <div class="msg-compact-head">
-      ${renderAvatarHtml(av, "xs")}
+      <span data-user-pk="${escapeHtml(m.fromPk)}">${renderAvatarHtml(av, "xs")}</span>
       <span class="msg-author" data-user-pk="${escapeHtml(m.fromPk)}">${escapeHtml(author)}</span>
       ${roleTag}${ccBadge}
     </div>
@@ -2195,12 +2634,12 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
     el.addEventListener("animationend", () => el.classList.remove("is-entering"), { once: true });
   }
 
-  // Keep scroll gently pinned when async images or YouTube thumbnails finish sizing
+  // Keep scroll pinned instantly when async images or YouTube thumbnails finish sizing (WhatsApp-style!)
   const trackImgLoad = (rootEl) => {
     rootEl.querySelectorAll("img").forEach((img) => {
       if (img.complete) return;
       img.addEventListener("load", () => {
-        if (isNearBottom()) smoothScrollToBottom(260);
+        if (isNearBottom()) scrollToBottom(true);
       }, { once: true });
     });
   };
@@ -2334,9 +2773,12 @@ function appendMessageSmooth(m, { forceScroll = false, scrollIfNearBottom = fals
   dom.lastMsg = m;
   stream.appendChild(el);
 
-  // Pure GPU entrance + single silky rAF scroll glide — ZERO FLIP conflict, ZERO flick!
+  // WhatsApp-style instant bottom pop-in: when already at the bottom (or sending), snap scrollTop synchronously
+  // so the new message rises straight into view right at the bottom instead of appearing below and scrolling!
   if (forceScroll || (scrollIfNearBottom && wasNear)) {
-    smoothScrollToBottom(320);
+    const scrollEl = $("message-scroll");
+    cancelSmoothScroll();
+    if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
   }
   updateScrollButton();
 }
@@ -2401,15 +2843,17 @@ function removeMessageNodeSmooth(msgId) {
 }
 
 function renderMediaHtml(media, srcUrl, msgId) {
-  if (media.kind === "image" || media.kind === "gif") {
-    return `<div class="media-slot ${media.kind === "gif" ? "gif-badge" : ""}">
+  // Always classify audio/* MIME as crisp voice player (fixes BOTH new AND legacy .webm voice notes!)
+  const effKind = (media.mime || "").toLowerCase().startsWith("audio/") ? "audio" : media.kind;
+  if (effKind === "image" || effKind === "gif") {
+    return `<div class="media-slot ${effKind === "gif" ? "gif-badge" : ""}">
       <img class="msg-image" src="${escapeHtml(srcUrl)}" alt="${escapeHtml(media.name || "Image")}" data-lightbox-src="${escapeHtml(srcUrl)}" data-lightbox-type="image" />
     </div>`;
   }
-  if (media.kind === "video") {
+  if (effKind === "video") {
     return `<div class="media-slot"><video class="msg-video" src="${escapeHtml(srcUrl)}" controls playsinline preload="metadata"></video></div>`;
   }
-  if (media.kind === "audio") {
+  if (effKind === "audio") {
     const dur = media.duration ? formatDuration(media.duration) : "0:00";
     return `<div class="media-slot">
       <div class="voice-player" data-voice-src="${escapeHtml(srcUrl)}">
@@ -2467,6 +2911,21 @@ function handleVoiceToggle(msgId, playerEl) {
 }
 
 function renderEmptyState() {
+  if (isGroupThread(state.activeThreadKey)) {
+    const grp = getGroupByThreadKey(state.activeThreadKey);
+    const title = getThreadTitle(state.activeThreadKey);
+    return `
+      <div class="welcome-state">
+        <div class="welcome-emblem">${ICONS.users(22)}</div>
+        <h1 class="welcome-title">${escapeHtml(title)}</h1>
+        <p class="welcome-sub">End-to-end encrypted group chat (${grp?.members?.length || 1} member${(grp?.members?.length || 1) === 1 ? "" : "s"}). Share the invite link or add friends to start chatting together.</p>
+        <div class="welcome-chips">
+          <button class="welcome-chip" data-empty-act="copy-ginvite" type="button">${ICONS.link(14)}<span>Copy Group Invite Link</span></button>
+          <button class="welcome-chip" data-empty-act="add-gmem" type="button">${ICONS.userPlus(14)}<span>Add Member</span></button>
+          <button class="welcome-chip" data-empty-act="themes" type="button">${ICONS.palette(14)}<span>Themes</span></button>
+        </div>
+      </div>`;
+  }
   if (state.mode === "admin") {
     return `
       <div class="welcome-state">
@@ -2532,14 +2991,66 @@ function toggleMinimalMode() {
   toast(state.prefs.minimalMode ? "Minimalist mode on" : "Minimalist mode off");
 }
 
+function renderUnselectedView() {
+  const host = $("chat-unselected-view");
+  if (!host) return;
+  const id = activeIdentity();
+  const storageKb = getLocalStorageUsageKb();
+  const season = getActiveSeasonInfo();
+  host.innerHTML = `
+    <div class="welcome-state">
+      <div class="welcome-emblem">${ICONS.sparkle(24)}</div>
+      <h1 class="welcome-title">${state.mode === "admin" ? "Admin Inbox" : `Hey, ${escapeHtml(id.name)}.`}</h1>
+      <p class="welcome-sub">Select any conversation from the sidebar to start chatting, or create a direct chat or E2EE group chat. Messages, media, and voice calls stay end-to-end encrypted.</p>
+      <div class="welcome-chips">
+        <button class="welcome-chip" data-unselected-act="new-dm" type="button">${ICONS.plus(14)}<span>${state.mode === "admin" ? "Copy Invite Link" : `New Chat with ${escapeHtml(peerDisplayName(APP_CONFIG.adminPubkey))}`}</span></button>
+        <button class="welcome-chip" data-unselected-act="new-group" type="button">${ICONS.users(14)}<span>Create Group Chat</span></button>
+        <button class="welcome-chip" data-unselected-act="online" type="button">${ICONS.chat(14)}<span>Online People (${state.onlineLobby.size})</span></button>
+        <button class="welcome-chip" data-unselected-act="themes" type="button">${ICONS.palette(14)}<span>Themes</span></button>
+        <button class="welcome-chip" data-unselected-act="recover" type="button">${ICONS.refresh(14)}<span>Recover Messages</span></button>
+      </div>
+      <div style="margin-top:16px;font-size:11.5px;color:var(--text-muted);display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center">
+        <span>Gzip + AES-256-GCM</span>
+        <span>·</span>
+        <span>Storage: ${storageKb} KB</span>
+        ${season.id === "christmas" ? `<span>·</span><span>${escapeHtml(season.label)} Audio Active</span>` : ""}
+      </div>
+    </div>`;
+}
+
+function syncSelectedChatVisibility() {
+  const hasThread = !!state.activeThreadKey;
+  $("chat-unselected-view").hidden = hasThread;
+  $("chat-view-bar").hidden = !hasThread;
+  if (!hasThread) {
+    $("message-scroll").hidden = true;
+    $("composer-dock").hidden = true;
+    $("albums-view").hidden = true;
+    $("notes-view").hidden = true;
+    $("code-view").hidden = true;
+    $("pinned-msg-bar").hidden = true;
+    $("context-strip").hidden = true;
+    $("inchat-search-bar").hidden = true;
+    renderUnselectedView();
+  } else {
+    const isChat = state.chatView === "chat";
+    $("message-scroll").hidden = !isChat;
+    $("composer-dock").hidden = !isChat;
+    $("albums-view").hidden = state.chatView !== "albums";
+    $("notes-view").hidden = state.chatView !== "notes";
+    $("code-view").hidden = state.chatView !== "code";
+  }
+}
+
 function renderAll() {
   applyPrefsToDom();
+  syncSelectedChatVisibility();
   renderSidebar(true);
   renderOnlineAndFriends(true);
   renderTopbar();
   renderPinnedMsgBar();
   renderContextStrip();
-  rebuildMessageStream(true);
+  if (state.activeThreadKey) rebuildMessageStream(true);
   renderStaging();
   renderTyping();
   renderFooter();
@@ -2578,14 +3089,17 @@ function renderSidebar(force = false) {
       const msgs = getThreadMessages(key);
       const lastMsg = msgs[msgs.length - 1];
       const info = state.knownThreads.get(key);
-      const { peerPk } = parseThreadKey(key);
+      const { peerPk, isGroup } = parseThreadKey(key);
+      const grp = isGroup ? getGroupByThreadKey(key) : null;
       const unread = countThreadUnread(key);
-      const online = isPeerOnline(peerPk);
+      const online = isGroup
+        ? (grp?.members || []).some((mPk) => mPk !== id.pk && isPeerOnline(mPk))
+        : isPeerOnline(peerPk);
       const typ = state.typing.get(key);
       const isTyp = !!typ && typ.untilMs > Date.now();
       const typKind = isTyp ? (typ.kind || "composing") : "";
       const updatedAt = lastMsg?.ts || info?.updatedAt || 0;
-      return { key, peerPk, unread, online, isTyp, typKind, updatedAt, lastMsg, pinned: !!state.threadMeta.pinned[key] };
+      return { key, peerPk, isGroup, grp, unread, online, isTyp, typKind, updatedAt, lastMsg, pinned: !!state.threadMeta.pinned[key] };
     })
     .filter((item) => {
       if (state.threadFilter === "unread") return item.unread > 0;
@@ -2597,7 +3111,8 @@ function renderSidebar(force = false) {
   // Signature diff: skip DOM write completely if nothing changed!
   const sig = `${state.mode}|${state.activeThreadKey}|${state.threadFilter}|` + keys.map((k) => {
     const d = k.key !== state.activeThreadKey ? (state.drafts.get(k.key) || "").trim().slice(0, 18) : "";
-    return `${k.key}:${k.unread}:${k.online ? 1 : 0}:${k.typKind}:${k.pinned ? 1 : 0}:${peerDisplayName(k.peerPk)}:${k.lastMsg?.id || ""}:${(k.lastMsg?.text || "").slice(0, 20)}:${d}:${formatRelTime(k.updatedAt)}`;
+    const label = k.isGroup ? getThreadTitle(k.key) : peerDisplayName(k.peerPk);
+    return `${k.key}:${k.unread}:${k.online ? 1 : 0}:${k.typKind}:${k.pinned ? 1 : 0}:${label}:${k.lastMsg?.id || ""}:${(k.lastMsg?.text || "").slice(0, 20)}:${d}:${formatRelTime(k.updatedAt)}`;
   }).join(";");
   if (!force && sig === dom.sidebarListSig) return;
   dom.sidebarListSig = sig;
@@ -2620,24 +3135,28 @@ function renderSidebar(force = false) {
 
 function renderThreadRow(item) {
   const isActive = item.key === state.activeThreadKey;
-  const prof = state.profiles.get(item.peerPk);
-  const av = getAvatarForPubkey(item.peerPk);
-  const cc = state.mode === "admin" && prof?.meta?.countryCode ? `<span class="cc-pill">${escapeHtml(prof.meta.countryCode)}</span>` : "";
-  const title = state.mode === "admin" ? peerDisplayName(item.peerPk) : getThreadTitle(item.key);
+  const isGroup = !!item.isGroup;
+  const prof = !isGroup ? state.profiles.get(item.peerPk) : null;
+  const title = isGroup ? getThreadTitle(item.key) : (state.mode === "admin" ? peerDisplayName(item.peerPk) : getThreadTitle(item.key));
+  const av = isGroup
+    ? { kind: "monogram", value: (title[0] || "G").toUpperCase(), color: colorFromString(item.key) }
+    : getAvatarForPubkey(item.peerPk);
+  const cc = !isGroup && state.mode === "admin" && prof?.meta?.countryCode ? `<span class="cc-pill">${escapeHtml(prof.meta.countryCode)}</span>` : "";
+  const grpBadge = isGroup ? `<span class="group-badge-pill">GROUP</span>` : "";
 
   const draftText = !isActive ? (state.drafts.get(item.key) || "").trim() : "";
   let subHtml = "";
   if (item.isTyp) subHtml = item.typKind === "recording" ? "recording audio…" : "typing…";
   else if (draftText) subHtml = `<span class="draft-prefix">Draft:</span> ${escapeHtml(draftText.slice(0, 36))}`;
-  else if (item.lastMsg) subHtml = escapeHtml(describeMessagePreview(item.lastMsg).slice(0, 44));
-  else subHtml = escapeHtml(state.mode === "admin" ? getThreadTitle(item.key) : "Start chatting");
+  else if (item.lastMsg) subHtml = escapeHtml((isGroup ? `${item.lastMsg.senderName || "Member"}: ` : "") + describeMessagePreview(item.lastMsg).slice(0, 44));
+  else subHtml = escapeHtml(isGroup ? `${item.grp?.members?.length || 1} members · E2EE Group` : (state.mode === "admin" ? getThreadTitle(item.key) : "Start chatting"));
 
   return `
     <div class="thread-item ${isActive ? "active" : ""}" data-thread-key="${escapeHtml(item.key)}">
       <div class="av-wrap">${renderAvatarHtml(av, "sm")}${item.online ? `<span class="av-online-ring"></span>` : ""}</div>
       <div class="thread-item-main">
         <div class="thread-item-top">
-          ${cc}<span class="thread-item-title">${escapeHtml(title)}</span>
+          ${grpBadge}${cc}<span class="thread-item-title">${escapeHtml(title)}</span>
           ${item.updatedAt ? `<span class="thread-item-time">${formatRelTime(item.updatedAt)}</span>` : ""}
         </div>
         <div class="thread-item-sub ${item.isTyp ? "typing" : ""}">${subHtml}</div>
@@ -2692,37 +3211,47 @@ function renderOnlineAndFriends(force = false) {
 
 function renderTopbar() {
   const isKeep = isKeepThread(state.activeThreadKey);
+  const isGroup = isGroupThread(state.activeThreadKey);
+  const grp = isGroup ? getGroupByThreadKey(state.activeThreadKey) : null;
   const { peerPk } = parseThreadKey(state.activeThreadKey);
-  const hasPeer = !!peerPk && !isKeep;
-  const av = isKeep
-    ? { kind: "monogram", value: "K", color: "#6d8dff" }
-    : (hasPeer ? getAvatarForPubkey(peerPk) : { kind: "monogram", value: "M", color: "#6d8dff" });
-  const avSig = JSON.stringify(av);
-  if (dom.topbarAvSig !== avSig) {
-    dom.topbarAvSig = avSig;
-    $("topbar-avatar-host").innerHTML = renderAvatarHtml(av, "xs");
-  }
+  const hasDirectPeer = !!peerPk && !isKeep && !isGroup;
 
   const title = isKeep
     ? "Keep Memo"
-    : (state.activeThreadKey
-      ? (state.mode === "admin" ? peerDisplayName(peerPk) : getThreadTitle(state.activeThreadKey))
-      : (state.mode === "admin" ? "Admin Inbox" : "Msg"));
+    : (isGroup
+      ? getThreadTitle(state.activeThreadKey)
+      : (state.activeThreadKey
+        ? (state.mode === "admin" ? peerDisplayName(peerPk) : getThreadTitle(state.activeThreadKey))
+        : (state.mode === "admin" ? "Admin Inbox" : "Msg")));
+
+  const av = isKeep
+    ? { kind: "monogram", value: "K", color: "#6d8dff" }
+    : (isGroup
+      ? { kind: "monogram", value: (title[0] || "G").toUpperCase(), color: colorFromString(state.activeThreadKey) }
+      : (hasDirectPeer ? getAvatarForPubkey(peerPk) : { kind: "monogram", value: "M", color: "#6d8dff" }));
+  const avSig = JSON.stringify(av);
+  if (dom.topbarAvSig !== avSig) {
+    dom.topbarAvSig = avSig;
+    $("topbar-avatar-host").innerHTML = renderAvatarHtml(av, "topbar-av");
+  }
+
   $("active-thread-title").textContent = title;
 
   const typ = state.activeThreadKey && !isKeep ? state.typing.get(state.activeThreadKey) : null;
   const isTyp = !!typ && typ.untilMs > Date.now();
-  const online = hasPeer && isPeerOnline(peerPk);
+  const online = hasDirectPeer && isPeerOnline(peerPk);
   const subEl = $("active-thread-sub");
   subEl.className = `peer-header-sub ${isTyp ? "typing" : (online ? "online" : "")}`;
   subEl.textContent = isKeep
     ? "Personal E2EE cloud locker · Syncs across devices"
-    : (hasPeer
-      ? (isTyp ? (typ.kind === "recording" ? "recording audio…" : "typing…") : (online ? "Online · E2EE" : (peerBio(peerPk) || "End-to-end encrypted")))
-      : "Select a chat");
+    : (isGroup
+      ? (isTyp ? `${typ.name} ${typ.kind === "recording" ? "is recording audio…" : "is typing…"}` : `${grp?.members?.length || 1} members · E2EE Group`)
+      : (hasDirectPeer
+        ? (isTyp ? (typ.kind === "recording" ? "recording audio…" : "typing…") : (online ? "Online · E2EE" : (peerBio(peerPk) || "End-to-end encrypted")))
+        : "Pick a chat to start messaging"));
 
-  $("btn-voice-call").disabled = !hasPeer;
-  $("btn-video-call").disabled = !hasPeer;
+  $("btn-voice-call").disabled = !hasDirectPeer;
+  $("btn-video-call").disabled = !hasDirectPeer;
   updateChatViewCounts();
 
   const connected = state.relayStatus.connected;
@@ -2746,7 +3275,7 @@ function renderPinnedMsgBar() {
 
 function renderContextStrip() {
   const strip = $("context-strip");
-  if (state.mode === "admin" && state.activeThreadKey) {
+  if (state.mode === "admin" && state.activeThreadKey && !isGroupThread(state.activeThreadKey) && !isKeepThread(state.activeThreadKey)) {
     const { peerPk } = parseThreadKey(state.activeThreadKey);
     const meta = state.profiles.get(peerPk)?.meta;
     const online = isPeerOnline(peerPk);
@@ -2774,15 +3303,18 @@ function renderTyping() {
   if (!state.activeThreadKey) { slot.classList.remove("open"); return; }
   const t = state.typing.get(state.activeThreadKey);
   const active = !!t && t.untilMs > Date.now();
-  const wasOpen = slot.classList.contains("open");
   if (active) {
-    $("typing-label").textContent = t.kind === "recording" ? `${t.name} is recording audio` : `${t.name} is typing`;
-    if (!wasOpen) {
-      const near = isNearBottom();
-      slot.classList.add("open");
-      if (near) smoothScrollToBottom(300);
+    const isRec = t.kind === "recording";
+    const recIc = $("typing-rec-ic");
+    const dots = $("typing-dots");
+    if (recIc) {
+      recIc.hidden = !isRec;
+      if (isRec && !recIc.innerHTML) recIc.innerHTML = ICONS.mic(13);
     }
-  } else if (wasOpen) {
+    if (dots) dots.hidden = isRec;
+    $("typing-label").textContent = isRec ? `${t.name} is recording audio…` : `${t.name} is typing`;
+    slot.classList.add("open");
+  } else {
     slot.classList.remove("open");
   }
 }
@@ -2792,6 +3324,7 @@ function renderStaging() {
   const editEl = $("edit-banner");
   const rep = $("reply-preview");
   const med = $("media-preview");
+  const editMediaBtn = $("btn-edit-media");
 
   if (state.editingMsg) { editEl.hidden = false; $("edit-banner-text").textContent = state.editingMsg.text; }
   else editEl.hidden = true;
@@ -2810,7 +3343,11 @@ function renderStaging() {
     else tw.innerHTML = ICONS.file(18);
     $("media-preview-name").textContent = state.pendingFile.name;
     $("media-preview-meta").textContent = `${state.pendingFile.kind.toUpperCase()} · ${formatBytes(state.pendingFile.size)} · E2EE`;
-  } else med.hidden = true;
+    if (editMediaBtn) editMediaBtn.hidden = state.pendingFile.kind !== "image";
+  } else {
+    med.hidden = true;
+    if (editMediaBtn) editMediaBtn.hidden = true;
+  }
 
   wrap.hidden = !state.editingMsg && !state.replyTarget && !state.pendingFile;
 }
@@ -2838,7 +3375,9 @@ function setChatView(view) {
   state.chatView = view;
   if (view !== "albums") state.activeAlbumId = null;
   document.querySelectorAll(".cv-tab").forEach((b) => b.classList.toggle("active", b.dataset.cview === view));
+  if (!state.activeThreadKey) { syncSelectedChatVisibility(); return; }
   const isChat = view === "chat";
+  $("chat-unselected-view").hidden = true;
   $("message-scroll").hidden = !isChat;
   $("composer-dock").hidden = !isChat;
   $("albums-view").hidden = view !== "albums";
@@ -3151,12 +3690,7 @@ function renderCodeView() {
 }
 
 async function publishThreadObject(threadKey, dTag, payloadObj) {
-  const id = activeIdentity();
-  const { peerPk } = parseThreadKey(threadKey);
-  const ct = await encryptPayload(id.sk, peerPk, payloadObj);
-  const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
-    ["d", dTag], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
-  ]);
+  const ev = await buildEncryptedThreadEvent(threadKey, dTag, payloadObj);
   await pool.publish(ev, { waitAck: false });
 }
 
@@ -3449,7 +3983,13 @@ function renderNotesView() {
 
 // ===================== Unified Emoji / Live GIFs / Live Stickers / 6-Layer Collage Picker =====================
 
+function hideGifHoverPreview() {
+  const box = $("gif-hover-preview");
+  if (box) box.hidden = true;
+}
+
 function setPickerMode(mode) {
+  hideGifHoverPreview();
   state.pickerMode = mode;
   document.querySelectorAll(".ep-mode-btn").forEach((b) => b.classList.toggle("active", b.dataset.epMode === mode));
   $("ep-pane-emoji").hidden = mode !== "emoji";
@@ -3483,6 +4023,7 @@ function toggleEmojiPicker(initialMode = null) {
 }
 
 function closeEmojiPicker() {
+  hideGifHoverPreview();
   if (!state.emojiOpen) return;
   state.emojiOpen = false;
   $("emoji-picker").hidden = true;
@@ -3802,16 +4343,33 @@ function attemptPlayRemoteAudio(audioEl) {
   }
 }
 
+let callRingbackActive = false;
+
 function handleCallStateChange(cs) {
   const prevStatus = state.callState.status;
+  const pack = state.prefs.soundPack || "auto";
   state.callState = cs;
-  if (cs.status === "incoming" && prevStatus !== "incoming") startRingtone(state.prefs.sound);
+
+  // Receiver incoming ringtone
+  if (cs.status === "incoming" && prevStatus !== "incoming") startRingtone(state.prefs.sound, pack);
   else if (cs.status !== "incoming") stopRingtone();
-  if (cs.status === "connected" && prevStatus !== "connected") playTone("call-connect", state.prefs.sound);
+
+  // Caller outgoing ringback ("tuuut… tuuut…" while waiting for peer to pick up!)
+  if (cs.status === "outgoing" && !cs.peerJoined) {
+    if (!callRingbackActive) {
+      callRingbackActive = true;
+      startRingback(state.prefs.sound, pack);
+    }
+  } else if (callRingbackActive) {
+    callRingbackActive = false;
+    stopRingback();
+  }
+
+  if (cs.status === "connected" && prevStatus !== "connected") sfx("call-connect");
   if (cs.status === "idle" && prevStatus !== "idle") {
     lastBoundRemoteRev = -1;
     callMicsPopulatedForId = null;
-    playTone("call-end", state.prefs.sound);
+    sfx(cs.endTone || "call-end");
     if (cs.lastReason) toast(cs.lastReason);
     tryAutoApplyPendingUpdate();
   }
@@ -3847,18 +4405,25 @@ function renderCallUI() {
 
   const rVid = $("call-remote-video"), rAud = $("call-remote-audio"), lVid = $("call-local-video");
   rVid.muted = true; // ALWAYS mute <video> so <audio> exclusively plays remote voice cleanly!
-  if (cs.remoteStream && (rAud.srcObject !== cs.remoteStream || lastBoundRemoteRev !== cs.remoteTrackRev)) {
+  const audioStream = cs.remoteAudioStream || cs.remoteStream;
+  const videoStream = cs.remoteVideoStream || cs.remoteStream;
+  if ((audioStream || videoStream) && (rAud.srcObject !== audioStream || rVid.srcObject !== videoStream || lastBoundRemoteRev !== cs.remoteTrackRev)) {
     lastBoundRemoteRev = cs.remoteTrackRev;
-    rVid.srcObject = cs.remoteStream;
-    rAud.srcObject = cs.remoteStream;
-    attemptPlayRemoteAudio(rAud);
+    if (videoStream) {
+      rVid.srcObject = videoStream;
+      rVid.play().catch(() => {});
+    }
+    if (audioStream) {
+      rAud.srcObject = audioStream;
+      attemptPlayRemoteAudio(rAud);
+    }
   }
   if (cs.localStream && lVid.srcObject !== cs.localStream) {
     lVid.srcObject = cs.localStream;
     lVid.play().catch(() => {});
   }
 
-  const hasRemoteVideo = cs.remoteStream?.getVideoTracks().some((t) => t.readyState === "live" && t.enabled) && !cs.peerCamOff;
+  const hasRemoteVideo = (videoStream?.getVideoTracks().some((t) => t.readyState === "live" && t.enabled) || false) && !cs.peerCamOff;
   const hasLocalVideo = cs.localStream?.getVideoTracks().some((t) => t.readyState === "live" && t.enabled) || cs.sharingScreen;
 
   if (cs.minimized && cs.status !== "incoming") {
@@ -3926,98 +4491,178 @@ function renderCallUI() {
   if (cs.status !== "incoming") populateCallMicList(cs.callId, cs.micDeviceId);
 }
 
+function getBannerStyleForPubkey(pk) {
+  const id = activeIdentity();
+  const prof = pk === id.pk ? { bannerColor: id.bannerColor, bannerData: id.bannerData } : (state.profiles.get(pk) || state.onlineLobby.get(pk) || {});
+  if (prof.bannerData && prof.bannerData.startsWith("data:image/")) {
+    return `background-image:url('${prof.bannerData.replace(/'/g, "%27")}')`;
+  }
+  const col = prof.bannerColor || colorFromString(pk || "msg");
+  return `background:linear-gradient(135deg, ${escapeHtml(col)}, var(--bg-elevated-2))`;
+}
+
+function buildSharedMediaStripHtml(threadKey) {
+  const msgs = threadKey ? getThreadMessages(threadKey) : [];
+  const items = [];
+  for (let i = msgs.length - 1; i >= 0 && items.length < 6; i--) {
+    const m = msgs[i];
+    if (m.unsent) continue;
+    if (m.gif && isSafeStickerUrl(m.gif.url)) items.push(m.gif.url);
+    else if (m.media && (m.media.kind === "image" || m.media.kind === "gif")) {
+      const u = getCachedMediaUrl(m.media);
+      if (u) items.push(u);
+    }
+  }
+  if (!items.length) return "";
+  return `
+    <div class="info-card">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <span style="font-size:11.5px;color:var(--text-muted)">Shared Media (${items.length})</span>
+        <button id="insp-all-media" class="code-mini-btn" type="button">View all</button>
+      </div>
+      <div class="profile-media-strip">
+        ${items.map((u) => `<img src="${escapeHtml(u)}" data-insp-lb="${escapeHtml(u)}" alt="" loading="lazy" />`).join("")}
+      </div>
+    </div>`;
+}
+
 function renderInspector() {
   const drawer = $("inspector-drawer");
+  if (!state.activeThreadKey) { drawer.hidden = true; state.inspectorOpen = false; return; }
   drawer.hidden = !state.inspectorOpen;
   if (!state.inspectorOpen) return;
 
   const content = $("inspector-content");
-  const { peerPk } = parseThreadKey(state.activeThreadKey);
+  const { peerPk, isGroup } = parseThreadKey(state.activeThreadKey);
 
-  if (state.mode === "admin" && peerPk) {
+  // ---- Group Chat Inspector Drawer ----
+  if (isGroup) {
+    const grp = getGroupByThreadKey(state.activeThreadKey);
+    const title = getThreadTitle(state.activeThreadKey);
+    const members = grp?.members || [activeIdentity().pk];
+    const inviteLink = grp ? `${APP_CONFIG.siteUrl.replace(/\/$/, "")}/#g/${encodeGroupInvite(grp)}` : "";
+    const mediaStrip = buildSharedMediaStripHtml(state.activeThreadKey);
+    $("inspector-title").textContent = "Group Info";
+
+    content.innerHTML = `
+      <div class="profile-banner-card">
+        <div class="profile-banner-top" style="background:linear-gradient(135deg, ${escapeHtml(colorFromString(state.activeThreadKey))}, var(--bg-elevated-2))"></div>
+        <div class="profile-banner-body">
+          <div class="profile-banner-av">${renderAvatarHtml({ kind: "monogram", value: (title[0] || "G").toUpperCase(), color: colorFromString(state.activeThreadKey) }, "xl")}</div>
+          <div style="font-weight:650;font-size:16px;color:var(--text-primary)">${escapeHtml(title)}</div>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:2px">${members.length} member${members.length === 1 ? "" : "s"} · AES-256-GCM E2EE Group</div>
+        </div>
+      </div>
+      <div class="info-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+          <span style="font-size:11.5px;color:var(--text-muted)">Members (${members.length})</span>
+          <button id="insp-add-member" class="code-mini-btn" type="button">+ Add</button>
+        </div>
+        <div class="group-member-list">
+          ${members.map((mpk) => {
+            const isMe = mpk === activeIdentity().pk;
+            return `
+              <div class="group-member-row" ${!isMe ? `data-grp-mem="${escapeHtml(mpk)}" style="cursor:pointer"` : ""}>
+                ${renderAvatarHtml(getAvatarForPubkey(mpk), "xs")}
+                <div style="min-width:0;flex:1">
+                  <div style="font-size:12.5px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(isMe ? `${activeIdentity().name} (You)` : peerDisplayName(mpk))}</div>
+                  <div style="font-size:11px;color:${isMe || isPeerOnline(mpk) ? "var(--green)" : "var(--text-muted)"}">${isMe ? "Online" : (isPeerOnline(mpk) ? "Online" : "Offline")}</div>
+                </div>
+              </div>`;
+          }).join("")}
+        </div>
+      </div>
+      ${mediaStrip}
+      <div style="display:flex;flex-direction:column;gap:8px">
+        ${inviteLink ? `<button class="btn btn-primary" id="insp-copy-ginvite" type="button">${ICONS.link(14)}<span>Copy Group Invite Link</span></button>` : ""}
+        <button class="btn btn-secondary" id="insp-rename" type="button">${ICONS.edit(14)}<span>Rename Group</span></button>
+        <button class="btn btn-secondary" id="insp-copy-chat" type="button">${ICONS.copy(14)}<span>Copy Transcript</span></button>
+        <button class="btn btn-secondary" id="insp-recover" type="button">${ICONS.refresh(14)}<span>Recover Hidden / Unsent</span></button>
+        <button class="btn btn-danger" id="insp-hide" type="button">${ICONS.trash(14)}<span>Hide Group Locally</span></button>
+      </div>`;
+
+    $("insp-copy-ginvite")?.addEventListener("click", () => copyText(inviteLink, "Group E2EE invite link copied"));
+    $("insp-add-member")?.addEventListener("click", () => grp && openAddGroupMemberModal(grp));
+    $("insp-rename")?.addEventListener("click", () => openRenameModal(state.activeThreadKey));
+    $("insp-copy-chat")?.addEventListener("click", () => exportThreadText(state.activeThreadKey));
+    $("insp-recover")?.addEventListener("click", openMessageRecoveryModal);
+    $("insp-hide")?.addEventListener("click", () => hideThread(state.activeThreadKey));
+    $("insp-all-media")?.addEventListener("click", openMediaModal);
+    content.querySelectorAll("[data-insp-lb]").forEach((el) => el.addEventListener("click", () => openLightbox(el.dataset.inspLb, "image")));
+    content.querySelectorAll("[data-grp-mem]").forEach((el) => el.addEventListener("click", () => openUserProfileModal(el.dataset.grpMem)));
+    return;
+  }
+
+  // ---- WhatsApp-Style Direct Profile Banner Drawer (Guest + Admin Verification) ----
+  if (peerPk) {
     const prof = state.profiles.get(peerPk);
     const meta = prof?.meta || {};
     const name = peerDisplayName(peerPk);
+    const bio = peerBio(peerPk);
     const online = isPeerOnline(peerPk);
+    const av = getAvatarForPubkey(peerPk);
     const msgs = getThreadMessages(state.activeThreadKey);
-    $("inspector-title").textContent = "Visitor Verification";
+    const mediaStrip = buildSharedMediaStripHtml(state.activeThreadKey);
+    const isAdminView = state.mode === "admin" && !isKeepThread(state.activeThreadKey);
+    $("inspector-title").textContent = isAdminView ? "Visitor Profile & Verification" : "Contact Profile";
 
     content.innerHTML = `
-      <div class="profile-preview-row">
-        ${renderAvatarHtml(getAvatarForPubkey(peerPk), "md")}
-        <div style="min-width:0">
-          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(name)}</div>
-          <div style="font-size:12px;color:${online ? "var(--green)" : "var(--text-muted)"}">${online ? "Online now" : "Offline"}</div>
+      <div class="profile-banner-card">
+        <div class="profile-banner-top" style="${getBannerStyleForPubkey(peerPk)}"></div>
+        <div class="profile-banner-body">
+          <div class="profile-banner-av" id="insp-av-zoom" title="View avatar">${renderAvatarHtml(av, "xl")}</div>
+          <div style="font-weight:650;font-size:16.5px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(name)}</div>
+          <div style="font-size:12px;color:${online ? "var(--green)" : "var(--text-muted)"};margin-top:2px">${online ? "Online now · E2EE" : "Offline · E2EE"}</div>
+          ${bio ? `<div style="font-size:12.5px;color:var(--text-secondary);margin-top:8px;line-height:1.45">${escapeHtml(bio)}</div>` : ""}
         </div>
       </div>
-      ${prof?.bio ? `<div class="info-card"><div style="font-size:12px;color:var(--text-secondary)">${escapeHtml(prof.bio)}</div></div>` : ""}
-      <div class="info-card">
-        <div class="info-kv"><span class="k">IP Address</span><span class="v mono">${escapeHtml(meta.ip || "Unknown")}</span></div>
-        <div class="info-kv"><span class="k">Country</span><span class="v">${escapeHtml(meta.country ? `${meta.country}${meta.countryCode ? ` (${meta.countryCode})` : ""}` : "Unknown")}</span></div>
-        <div class="info-kv"><span class="k">City / Region</span><span class="v">${escapeHtml([meta.city, meta.region].filter(Boolean).join(", ") || "—")}</span></div>
-        <div class="info-kv"><span class="k">ISP / Org</span><span class="v">${escapeHtml(meta.isp || "—")}</span></div>
-        <div class="info-kv"><span class="k">Device</span><span class="v">${escapeHtml(meta.device || "—")}</span></div>
-        <div class="info-kv"><span class="k">Screen</span><span class="v mono">${escapeHtml(meta.screen || "—")}</span></div>
-        <div class="info-kv"><span class="k">Timezone</span><span class="v">${escapeHtml(meta.tz || "—")}</span></div>
-        <div class="info-kv"><span class="k">Messages</span><span class="v">${msgs.length}</span></div>
-      </div>
+      ${isAdminView ? `
+        <div class="info-card">
+          <div class="info-kv"><span class="k">IP Address</span><span class="v mono">${escapeHtml(meta.ip || "Unknown")}</span></div>
+          <div class="info-kv"><span class="k">Country</span><span class="v">${escapeHtml(meta.country ? `${meta.country}${meta.countryCode ? ` (${meta.countryCode})` : ""}` : "Unknown")}</span></div>
+          <div class="info-kv"><span class="k">City / Region</span><span class="v">${escapeHtml([meta.city, meta.region].filter(Boolean).join(", ") || "—")}</span></div>
+          <div class="info-kv"><span class="k">ISP / Org</span><span class="v">${escapeHtml(meta.isp || "—")}</span></div>
+          <div class="info-kv"><span class="k">Device</span><span class="v">${escapeHtml(meta.device || "—")}</span></div>
+          <div class="info-kv"><span class="k">Screen</span><span class="v mono">${escapeHtml(meta.screen || "—")}</span></div>
+          <div class="info-kv"><span class="k">Timezone</span><span class="v">${escapeHtml(meta.tz || "—")}</span></div>
+          <div class="info-kv"><span class="k">Messages</span><span class="v">${msgs.length}</span></div>
+        </div>` : `
+        <div class="info-card">
+          <div class="info-kv"><span class="k">Encryption</span><span class="v" style="color:var(--green)">Gzip + AES-256-GCM</span></div>
+          <div class="info-kv"><span class="k">Voice &amp; Video</span><span class="v">P2P DTLS-SRTP</span></div>
+          <div class="info-kv"><span class="k">Messages</span><span class="v">${msgs.length}</span></div>
+          <div class="info-kv"><span class="k">Public Key</span><span class="v mono">${escapeHtml(peerPk.slice(0, 14))}…</span></div>
+        </div>`}
+      ${mediaStrip}
       <div style="display:flex;flex-direction:column;gap:8px">
-        <div class="input-row">
-          <button class="btn btn-primary" style="flex:1" id="insp-vcall" type="button">${ICONS.phone(14)}<span>Voice</span></button>
-          <button class="btn btn-secondary" style="flex:1" id="insp-vidcall" type="button">${ICONS.video(14)}<span>Video</span></button>
-        </div>
-        <button class="btn btn-secondary" id="insp-friend" type="button">${isFriend(peerPk) ? ICONS.userCheck(14) : ICONS.userPlus(14)}<span>${isFriend(peerPk) ? "Friends" : "Add Friend"}</span></button>
-        ${meta.ip ? `<button class="btn btn-secondary" id="insp-copy-ip" type="button">${ICONS.copy(14)}<span>Copy IP Address</span></button>` : ""}
-        <button class="btn btn-secondary" id="insp-rename" type="button">${ICONS.edit(14)}<span>Rename Thread</span></button>
+        ${!isKeepThread(state.activeThreadKey) ? `
+          <div class="input-row">
+            <button class="btn btn-primary" style="flex:1" id="insp-vcall" type="button">${ICONS.phone(14)}<span>Voice</span></button>
+            <button class="btn btn-secondary" style="flex:1" id="insp-vidcall" type="button">${ICONS.video(14)}<span>Video</span></button>
+          </div>
+          <button class="btn btn-secondary" id="insp-friend" type="button">${isFriend(peerPk) ? ICONS.userCheck(14) : ICONS.userPlus(14)}<span>${isFriend(peerPk) ? "Remove Friend" : "Add Friend"}</span></button>` : ""}
+        ${isAdminView && meta.ip ? `<button class="btn btn-secondary" id="insp-copy-ip" type="button">${ICONS.copy(14)}<span>Copy IP Address</span></button>` : ""}
+        <button class="btn btn-secondary" id="insp-search-chat" type="button">${ICONS.search(14)}<span>Search in Chat</span></button>
+        <button class="btn btn-secondary" id="insp-copy-chat" type="button">${ICONS.copy(14)}<span>Copy Transcript</span></button>
+        ${isAdminView ? `<button class="btn btn-secondary" id="insp-rename" type="button">${ICONS.edit(14)}<span>Rename Thread</span></button>` : ""}
         <button class="btn btn-secondary" id="insp-recover" type="button">${ICONS.refresh(14)}<span>Recover Hidden / Unsent</span></button>
-        <button class="btn btn-danger" id="insp-hide" type="button">${ICONS.trash(14)}<span>Hide Locally</span></button>
+        ${isAdminView ? `<button class="btn btn-danger" id="insp-hide" type="button">${ICONS.trash(14)}<span>Hide Locally</span></button>` : ""}
       </div>`;
 
-    $("insp-vcall")?.addEventListener("click", () => startCallWith(peerPk, false));
-    $("insp-vidcall")?.addEventListener("click", () => startCallWith(peerPk, true));
+    if (av.kind === "img") {
+      $("insp-av-zoom")?.addEventListener("click", () => openLightbox(av.value, "image"));
+    }
+    $("insp-vcall")?.addEventListener("click", () => { primeCallAudioElement(); startCallWith(peerPk, false); });
+    $("insp-vidcall")?.addEventListener("click", () => { primeCallAudioElement(); startCallWith(peerPk, true); });
     $("insp-friend")?.addEventListener("click", () => toggleFriend(peerPk));
     $("insp-copy-ip")?.addEventListener("click", () => copyText(meta.ip, "IP copied"));
+    $("insp-search-chat")?.addEventListener("click", () => openInchatSearch());
+    $("insp-copy-chat")?.addEventListener("click", () => exportThreadText(state.activeThreadKey));
     $("insp-rename")?.addEventListener("click", () => openRenameModal(state.activeThreadKey));
     $("insp-recover")?.addEventListener("click", openMessageRecoveryModal);
     $("insp-hide")?.addEventListener("click", () => hideThread(state.activeThreadKey));
-  } else if (peerPk) {
-    const name = peerDisplayName(peerPk);
-    const bio = peerBio(peerPk);
-    const online = isPeerOnline(peerPk);
-    $("inspector-title").textContent = "Chat Details";
-
-    content.innerHTML = `
-      <div class="profile-preview-row">
-        ${renderAvatarHtml(getAvatarForPubkey(peerPk), "md")}
-        <div style="min-width:0">
-          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(name)}</div>
-          <div style="font-size:12px;color:${online ? "var(--green)" : "var(--text-muted)"}">${online ? "Online now" : "Offline"}</div>
-        </div>
-      </div>
-      <div class="info-card">
-        <div style="font-size:11.5px;color:var(--text-muted)">About Me</div>
-        <div style="font-size:13px;color:var(--text-body)">${escapeHtml(bio || "No bio set yet.")}</div>
-      </div>
-      <div class="info-card">
-        <div class="info-kv"><span class="k">Encryption</span><span class="v" style="color:var(--green)">AES-256-GCM</span></div>
-        <div class="info-kv"><span class="k">Calls</span><span class="v">P2P DTLS-SRTP</span></div>
-        <div class="info-kv"><span class="k">Public Key</span><span class="v mono">${escapeHtml(peerPk.slice(0, 14))}…</span></div>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:8px">
-        <div class="input-row">
-          <button class="btn btn-primary" style="flex:1" id="insp-vcall" type="button">${ICONS.phone(14)}<span>Voice</span></button>
-          <button class="btn btn-secondary" style="flex:1" id="insp-vidcall" type="button">${ICONS.video(14)}<span>Video</span></button>
-        </div>
-        <button class="btn btn-secondary" id="insp-friend" type="button">${isFriend(peerPk) ? ICONS.userCheck(14) : ICONS.userPlus(14)}<span>${isFriend(peerPk) ? "Remove Friend" : "Add Friend"}</span></button>
-        <button class="btn btn-secondary" id="insp-copy-chat" type="button">${ICONS.copy(14)}<span>Copy Transcript</span></button>
-        <button class="btn btn-secondary" id="insp-recover" type="button">${ICONS.refresh(14)}<span>Recover Hidden / Unsent</span></button>
-      </div>`;
-
-    $("insp-vcall")?.addEventListener("click", () => startCallWith(peerPk, false));
-    $("insp-vidcall")?.addEventListener("click", () => startCallWith(peerPk, true));
-    $("insp-friend")?.addEventListener("click", () => toggleFriend(peerPk));
-    $("insp-copy-chat")?.addEventListener("click", () => exportThreadText(state.activeThreadKey));
-    $("insp-recover")?.addEventListener("click", openMessageRecoveryModal);
+    $("insp-all-media")?.addEventListener("click", openMediaModal);
+    content.querySelectorAll("[data-insp-lb]").forEach((el) => el.addEventListener("click", () => openLightbox(el.dataset.inspLb, "image")));
   }
 }
 
@@ -4052,6 +4697,17 @@ function updateHubRightPane() {
     b.classList.toggle("active", active);
     b.querySelector(".opt-check").innerHTML = active ? ICONS.check(14) : "";
   });
+  const packSel = $("hub-sound-pack");
+  if (packSel) {
+    if (!packSel.options.length) {
+      const season = getActiveSeasonInfo();
+      packSel.innerHTML = SOUND_PACKS.map((p) => {
+        const label = p.id === "auto" ? `Seasonal Auto (${season.label})` : p.name;
+        return `<option value="${escapeHtml(p.id)}">${escapeHtml(label)}</option>`;
+      }).join("");
+    }
+    packSel.value = state.prefs.soundPack || "auto";
+  }
   document.querySelectorAll("#hub-density-seg .hub-seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.density === state.prefs.density));
   $("hub-toggle-silent").classList.toggle("active", !!state.prefs.silentDefault);
   $("hub-toggle-minimal")?.classList.toggle("active", !!state.prefs.minimalMode);
@@ -4077,6 +4733,7 @@ function buildHubItems() {
   let items = [];
   if (state.hubTab === "quick") {
     items = [
+      { iconHtml: ICONS.users(15), title: "Create E2EE Group Chat", meta: "Multi-user encrypted group", star: true, run: () => { closeHub(); openCreateGroupModal(); } },
       { iconHtml: ICONS.refresh(15), title: "Recover Hidden & Unsent Messages", meta: `${Object.keys(state.threadMeta.deletedForMe || {}).length} hidden · Scan relays`, star: true, run: () => { closeHub(); openMessageRecoveryModal(); } },
       { iconHtml: ICONS.code(15), title: "Multiplayer Code Workspace", meta: "Live HTML/CSS/JS + Commits", star: true, run: () => { closeHub(); setChatView("code"); } },
       { iconHtml: ICONS.keep(15), title: "Keep Memo (Personal Cloud Locker)", meta: "Notes, links & files", kbd: "Ctrl+0", star: true, run: () => { closeHub(); openKeepMemo(); } },
@@ -4168,22 +4825,145 @@ function openModal(title, html, onMount) {
   if (onMount) onMount($("modal-body"));
 }
 function closeModal() {
+  if (typeof state.activeModalCleanup === "function") {
+    try { state.activeModalCleanup(); } catch {}
+    state.activeModalCleanup = null;
+  }
   $("modal-overlay").hidden = true;
   tryAutoApplyPendingUpdate();
 }
 
-function openUserProfileModal(pk) {
+function openCreateGroupModal() {
+  const myPk = activeIdentity().pk;
+  const candidates = new Map();
+  for (const f of Object.values(getFriendsMap())) {
+    if (f?.pk && f.pk !== myPk) candidates.set(f.pk, { pk: f.pk, name: peerDisplayName(f.pk), sub: isPeerOnline(f.pk) ? "Friend · Online" : "Friend" });
+  }
+  const now = Date.now();
+  for (const u of state.onlineLobby.values()) {
+    if (u.pk !== myPk && now - u.lastSeen < 55000 && !candidates.has(u.pk)) {
+      candidates.set(u.pk, { pk: u.pk, name: u.name, sub: "Online now" });
+    }
+  }
+  const list = Array.from(candidates.values());
+
   const html = `
-    <div class="profile-preview-row">
-      ${renderAvatarHtml(getAvatarForPubkey(pk), "lg")}
-      <div style="min-width:0;flex:1">
-        <div style="font-weight:600;font-size:16px">${escapeHtml(peerDisplayName(pk))}</div>
-        <div style="font-size:12px;color:${isPeerOnline(pk) ? "var(--green)" : "var(--text-muted)"}">${isPeerOnline(pk) ? "Online now" : "Offline"}</div>
+    <div style="font-size:12.5px;color:var(--text-secondary)">Create a real end-to-end encrypted group chat with a random 256-bit group key. Invite friends now or share the group link anytime!</div>
+    <div>
+      <label class="field-label">Group Name</label>
+      <input id="cg-title" class="text-input" type="text" autocomplete="off" maxlength="48" placeholder="e.g. Squad Chat" />
+    </div>
+    <div>
+      <label class="field-label">Select Members (${list.length} available)</label>
+      ${list.length
+        ? `<div class="group-pick-list">${list.map((c) => `
+            <label class="group-pick-row">
+              <input type="checkbox" value="${escapeHtml(c.pk)}" />
+              ${renderAvatarHtml(getAvatarForPubkey(c.pk), "xs")}
+              <div style="min-width:0;flex:1">
+                <div style="font-size:13px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(c.name)}</div>
+                <div style="font-size:11px;color:var(--text-muted)">${escapeHtml(c.sub)}</div>
+              </div>
+            </label>`).join("")}</div>`
+        : `<div class="info-card" style="font-size:12px;color:var(--text-muted)">No friends/online users visible yet — you can still create the group and copy its E2EE invite link!</div>`}
+    </div>
+    <div>
+      <label class="field-label">Or Join Existing Group via Invite Link</label>
+      <div class="input-row">
+        <input id="cg-join-link" class="text-input" type="text" autocomplete="off" placeholder="Paste #g/… group invite link" />
+        <button id="cg-join-btn" class="btn btn-secondary sm" type="button">Join</button>
       </div>
     </div>
-    <div class="info-card">
-      <div style="font-size:11.5px;color:var(--text-muted)">About Me</div>
-      <div style="font-size:13.5px;color:var(--text-body)">${escapeHtml(peerBio(pk) || "Just hanging out on Msg.")}</div>
+    <div class="modal-actions">
+      <button id="cg-cancel" class="btn btn-secondary" type="button">Cancel</button>
+      <button id="cg-create" class="btn btn-primary" type="button">Create Group</button>
+    </div>`;
+
+  openModal("Create E2EE Group Chat", html, (body) => {
+    body.querySelector("#cg-cancel").addEventListener("click", closeModal);
+    body.querySelector("#cg-join-btn").addEventListener("click", () => {
+      const grp = decodeGroupInvite(body.querySelector("#cg-join-link").value);
+      if (!grp) { toast("Invalid group invite link"); return; }
+      const key = saveGroup(grp);
+      closeModal();
+      selectThread(key);
+      toast(`Joined group "${grp.name}"!`);
+    });
+    body.querySelector("#cg-create").addEventListener("click", async () => {
+      const name = body.querySelector("#cg-title").value.trim() || "Squad Chat";
+      const picked = Array.from(body.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
+      const grp = {
+        id: "g-" + randomId(10),
+        name,
+        key: generateSymmetricKeyB64(),
+        createdBy: myPk,
+        members: Array.from(new Set([myPk, ...picked])),
+        createdAt: Date.now()
+      };
+      const key = saveGroup(grp);
+      for (const pk of picked) publishGroupInviteToPeer(pk, grp);
+      closeModal();
+      selectThread(key);
+      const link = `${APP_CONFIG.siteUrl.replace(/\/$/, "")}/#g/${encodeGroupInvite(grp)}`;
+      toast(`Created group "${name}"`, 4500, { actionLabel: "Copy Link", onAction: () => copyText(link, "Group invite link copied") });
+    });
+    setTimeout(() => body.querySelector("#cg-title")?.focus(), 20);
+  });
+}
+
+function openAddGroupMemberModal(grp) {
+  const existing = new Set(grp.members || []);
+  const candidates = [];
+  for (const f of Object.values(getFriendsMap())) {
+    if (f?.pk && !existing.has(f.pk)) candidates.push({ pk: f.pk, name: peerDisplayName(f.pk), sub: "Friend" });
+  }
+  const now = Date.now();
+  for (const u of state.onlineLobby.values()) {
+    if (!existing.has(u.pk) && now - u.lastSeen < 55000 && !candidates.some((c) => c.pk === u.pk)) {
+      candidates.push({ pk: u.pk, name: u.name, sub: "Online now" });
+    }
+  }
+  const inviteLink = `${APP_CONFIG.siteUrl.replace(/\/$/, "")}/#g/${encodeGroupInvite(grp)}`;
+  const html = `
+    ${candidates.length
+      ? `<div class="group-pick-list">${candidates.map((c) => `
+          <button class="fwd-row" data-add-gmem="${escapeHtml(c.pk)}" type="button">
+            ${renderAvatarHtml(getAvatarForPubkey(c.pk), "xs")}
+            <div style="min-width:0;flex:1">
+              <div style="font-size:13px;font-weight:550">${escapeHtml(c.name)}</div>
+              <div style="font-size:11px;color:var(--text-muted)">${escapeHtml(c.sub)}</div>
+            </div>
+            ${ICONS.userPlus(14)}
+          </button>`).join("")}</div>`
+      : `<div class="info-card" style="font-size:12.5px;color:var(--text-muted)">Everyone in your online/friends list is already in this group. Share the invite link below!</div>`}
+    <div class="modal-actions">
+      <button id="agm-copy" class="btn btn-primary" type="button">${ICONS.link(14)}<span>Copy Group Invite Link</span></button>
+    </div>`;
+  openModal(`Add Member to ${grp.name}`, html, (body) => {
+    body.querySelector("#agm-copy").addEventListener("click", () => copyText(inviteLink, "Group invite link copied"));
+    body.querySelectorAll("[data-add-gmem]").forEach((btn) => btn.addEventListener("click", async () => {
+      const pk = btn.dataset.addGmem;
+      grp.members = Array.from(new Set([...(grp.members || []), pk]));
+      saveGroup(grp, { resubscribe: false });
+      await publishGroupInviteToPeer(pk, grp);
+      closeModal();
+      renderInspector();
+      toast(`Invited ${peerDisplayName(pk)} to ${grp.name}`);
+    }));
+  });
+}
+
+function openUserProfileModal(pk) {
+  const av = getAvatarForPubkey(pk);
+  const html = `
+    <div class="profile-banner-card">
+      <div class="profile-banner-top" style="${getBannerStyleForPubkey(pk)}"></div>
+      <div class="profile-banner-body">
+        <div class="profile-banner-av" id="up-av-zoom">${renderAvatarHtml(av, "xl")}</div>
+        <div style="font-weight:650;font-size:17px">${escapeHtml(peerDisplayName(pk))}</div>
+        <div style="font-size:12px;color:${isPeerOnline(pk) ? "var(--green)" : "var(--text-muted)"};margin-top:2px">${isPeerOnline(pk) ? "Online now" : "Offline"}</div>
+        <div style="font-size:13px;color:var(--text-body);margin-top:8px">${escapeHtml(peerBio(pk) || "Just hanging out on Msg.")}</div>
+      </div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
       <button id="up-msg" class="btn btn-primary" type="button">${ICONS.chat(14)}<span>Message</span></button>
@@ -4192,10 +4972,11 @@ function openUserProfileModal(pk) {
       <button id="up-vidcall" class="btn btn-secondary" type="button">${ICONS.video(14)}<span>Video Call</span></button>
     </div>`;
   openModal("Profile", html, (body) => {
+    if (av.kind === "img") body.querySelector("#up-av-zoom")?.addEventListener("click", () => openLightbox(av.value, "image"));
     body.querySelector("#up-msg").addEventListener("click", () => { closeModal(); openDmWithPeer(pk); });
     body.querySelector("#up-friend").addEventListener("click", () => { toggleFriend(pk); closeModal(); });
-    body.querySelector("#up-vcall").addEventListener("click", () => { closeModal(); startCallWith(pk, false); });
-    body.querySelector("#up-vidcall").addEventListener("click", () => { closeModal(); startCallWith(pk, true); });
+    body.querySelector("#up-vcall").addEventListener("click", () => { primeCallAudioElement(); closeModal(); startCallWith(pk, false); });
+    body.querySelector("#up-vidcall").addEventListener("click", () => { primeCallAudioElement(); closeModal(); startCallWith(pk, true); });
   });
 }
 
@@ -4276,17 +5057,24 @@ function openThemesModal() {
 function openProfileModal() {
   const isAdmin = state.mode === "admin";
   const draft = isAdmin
-    ? { name: state.prefs.adminName || APP_CONFIG.defaultAdminName, bio: state.prefs.adminBio || "", avatarType: state.prefs.adminAvatarType || "monogram", avatarColor: state.prefs.adminAvatarColor || "#6d8dff", avatarEmoji: state.prefs.adminAvatarEmoji || "", avatarUrl: state.prefs.adminAvatarUrl || "", avatarData: state.prefs.adminAvatarData || "" }
+    ? { name: state.prefs.adminName || APP_CONFIG.defaultAdminName, bio: state.prefs.adminBio || "", bannerColor: state.prefs.adminBannerColor || "", bannerData: state.prefs.adminBannerData || "", avatarType: state.prefs.adminAvatarType || "monogram", avatarColor: state.prefs.adminAvatarColor || "#6d8dff", avatarEmoji: state.prefs.adminAvatarEmoji || "", avatarUrl: state.prefs.adminAvatarUrl || "", avatarData: state.prefs.adminAvatarData || "" }
     : { ...state.guest };
 
   const html = `
-    <div class="profile-preview-row">
-      <div id="prof-preview-av"></div>
-      <div style="min-width:0;flex:1">
-        <div id="prof-preview-name" style="font-weight:600;font-size:15px"></div>
-        <div id="prof-preview-bio" style="font-size:12px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+    <div class="profile-banner-card">
+      <div id="prof-banner-top" class="banner-preview-bar">
+        <label class="btn btn-secondary sm" for="prof-banner-up" style="cursor:pointer;background:rgba(15,18,26,0.78)">Banner Photo<input id="prof-banner-up" type="file" accept="image/*" hidden /></label>
+        <button id="prof-banner-clear" class="btn btn-secondary sm" type="button" style="background:rgba(15,18,26,0.78)" hidden>Clear</button>
+      </div>
+      <div class="profile-banner-body" style="display:flex;align-items:flex-end;gap:12px">
+        <div id="prof-preview-av" class="profile-banner-av" style="margin-bottom:0;cursor:default"></div>
+        <div style="min-width:0;flex:1;padding-bottom:2px">
+          <div id="prof-preview-name" style="font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+          <div id="prof-preview-bio" style="font-size:12px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+        </div>
       </div>
     </div>
+    <div><label class="field-label">Banner Color</label><div class="swatch-grid" id="prof-banner-colors">${AVATAR_COLORS.map((c) => `<button class="swatch ${draft.bannerColor === c ? "active" : ""}" data-bcolor="${c}" style="background:${c}" type="button"></button>`).join("")}</div></div>
     <div><label class="field-label">Username</label><div class="input-row"><input id="prof-name" class="text-input" type="text" autocomplete="off" maxlength="36" placeholder="Any display name" value="${escapeHtml(draft.name || "")}" />${!isAdmin ? `<button id="prof-roll" class="btn btn-secondary" type="button" title="Random alias">${ICONS.shuffle(15)}</button>` : ""}</div></div>
     <div><label class="field-label">About Me (visible to online users)</label><input id="prof-bio" class="text-input" type="text" autocomplete="off" maxlength="100" placeholder="Short status or bio…" value="${escapeHtml(draft.bio || "")}" /></div>
     <div><label class="field-label">Profile Picture</label><div class="tab-strip"><button class="tab-btn ${draft.avatarType === "monogram" ? "active" : ""}" data-ptab="monogram" type="button">Initial</button><button class="tab-btn ${draft.avatarType === "upload" ? "active" : ""}" data-ptab="upload" type="button">Upload</button><button class="tab-btn ${draft.avatarType === "url" ? "active" : ""}" data-ptab="url" type="button">Image URL</button><button class="tab-btn ${draft.avatarType === "emoji" ? "active" : ""}" data-ptab="emoji" type="button">Symbol</button></div></div>
@@ -4298,6 +5086,17 @@ function openProfileModal() {
       body.querySelector("#prof-preview-av").innerHTML = renderAvatarHtml(getEffectiveAvatar(draft), "lg");
       body.querySelector("#prof-preview-name").textContent = draft.name || draft.defaultAlias || "Anonymous";
       body.querySelector("#prof-preview-bio").textContent = draft.bio || "Public bio shown to online users";
+      const bTop = body.querySelector("#prof-banner-top");
+      const bClear = body.querySelector("#prof-banner-clear");
+      if (draft.bannerData) {
+        bTop.style.background = "";
+        bTop.style.backgroundImage = `url('${draft.bannerData}')`;
+        bClear.hidden = false;
+      } else {
+        bTop.style.backgroundImage = "";
+        bTop.style.background = `linear-gradient(135deg, ${draft.bannerColor || draft.avatarColor || "#6d8dff"}, var(--bg-elevated-2))`;
+        bClear.hidden = !draft.bannerColor;
+      }
     };
     const renderTab = () => {
       body.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.ptab === draft.avatarType));
@@ -4313,7 +5112,7 @@ function openProfileModal() {
         panel.querySelector("#prof-file-up").addEventListener("change", async (e) => {
           const f = e.target.files?.[0];
           if (!f) return;
-          draft.avatarData = await compressImageFile(f, { maxDim: 128, maxBytes: 12000, square: true });
+          draft.avatarData = await compressImageFile(f, { maxDim: 160, maxBytes: 14000, square: true });
           updatePreview();
         });
       } else {
@@ -4321,6 +5120,19 @@ function openProfileModal() {
         panel.querySelector("#prof-url").addEventListener("input", (e) => { draft.avatarUrl = e.target.value.trim(); updatePreview(); });
       }
     };
+    body.querySelector("#prof-banner-up").addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      draft.bannerData = await compressImageFile(f, { maxDim: 480, maxBytes: 16000, square: false });
+      updatePreview();
+    });
+    body.querySelector("#prof-banner-clear").addEventListener("click", () => { draft.bannerData = ""; draft.bannerColor = ""; updatePreview(); });
+    body.querySelectorAll("[data-bcolor]").forEach((b) => b.addEventListener("click", () => {
+      draft.bannerData = "";
+      draft.bannerColor = b.dataset.bcolor;
+      body.querySelectorAll("[data-bcolor]").forEach((x) => x.classList.toggle("active", x === b));
+      updatePreview();
+    }));
     body.querySelector("#prof-name").addEventListener("input", (e) => { draft.name = e.target.value.trim(); updatePreview(); });
     body.querySelector("#prof-bio").addEventListener("input", (e) => { draft.bio = e.target.value.trim(); updatePreview(); });
     body.querySelector("#prof-roll")?.addEventListener("click", () => { const a = randomGuestAlias(); draft.name = a; body.querySelector("#prof-name").value = a; updatePreview(); });
@@ -4328,15 +5140,15 @@ function openProfileModal() {
     body.querySelector("#prof-cancel").addEventListener("click", closeModal);
     body.querySelector("#prof-save").addEventListener("click", () => {
       if (isAdmin) {
-        Object.assign(state.prefs, { adminName: draft.name || APP_CONFIG.defaultAdminName, adminBio: draft.bio || "", adminAvatarType: draft.avatarType, adminAvatarColor: draft.avatarColor, adminAvatarEmoji: draft.avatarEmoji, adminAvatarUrl: draft.avatarUrl, adminAvatarData: draft.avatarData });
+        Object.assign(state.prefs, { adminName: draft.name || APP_CONFIG.defaultAdminName, adminBio: draft.bio || "", adminBannerColor: draft.bannerColor || "", adminBannerData: draft.bannerData || "", adminAvatarType: draft.avatarType, adminAvatarColor: draft.avatarColor, adminAvatarEmoji: draft.avatarEmoji, adminAvatarUrl: draft.avatarUrl, adminAvatarData: draft.avatarData });
         savePrefs(state.prefs);
       } else {
-        Object.assign(state.guest, { name: draft.name, bio: draft.bio || "", avatarType: draft.avatarType, avatarColor: draft.avatarColor, avatarEmoji: draft.avatarEmoji, avatarUrl: draft.avatarUrl, avatarData: draft.avatarData, customized: true });
+        Object.assign(state.guest, { name: draft.name, bio: draft.bio || "", bannerColor: draft.bannerColor || "", bannerData: draft.bannerData || "", avatarType: draft.avatarType, avatarColor: draft.avatarColor, avatarEmoji: draft.avatarEmoji, avatarUrl: draft.avatarUrl, avatarData: draft.avatarData, customized: true });
         saveGuestSession(state.guest);
       }
       state.syncedProfilesTo.clear();
-      if (state.activeThreadKey) publishProfileTo(parseThreadKey(state.activeThreadKey).peerPk).catch(() => {});
-      broadcastLobbyPresence(); syncAccountVault(); renderSidebar(true); renderTopbar(); closeModal(); toast("Profile saved");
+      if (state.activeThreadKey && !isGroupThread(state.activeThreadKey)) publishProfileTo(parseThreadKey(state.activeThreadKey).peerPk).catch(() => {});
+      broadcastLobbyPresence(); syncAccountVault(); renderSidebar(true); renderTopbar(); if (state.inspectorOpen) renderInspector(); closeModal(); toast("Profile saved");
     });
     renderTab(); updatePreview();
   });
@@ -4363,7 +5175,7 @@ function openAdminModal() {
         if (kp.pk !== APP_CONFIG.adminPubkey) throw new Error("Mismatch");
         state.admin = kp;
         if (body.querySelector("#admin-remember").checked) saveRememberedAdmin(kp);
-        enterAdminMode(); closeModal(); playTone("unlock", state.prefs.sound); toast("Admin unlocked");
+        enterAdminMode(); closeModal(); sfx("unlock"); toast("Admin unlocked");
       } catch {
         err.textContent = "Incorrect passphrase."; err.hidden = false;
         btn.disabled = false; btn.textContent = "Unlock Inbox"; inp.select();
@@ -4385,8 +5197,7 @@ function lockAdminMode() {
   state.replyTarget = null; state.editingMsg = null; clearPendingFile(); state.syncedProfilesTo.clear();
   state.messagesByThread.clear(); invalidateThreadSort(); state.knownThreads.clear();
   hydrateGuestCache();
-  const tid = state.guest.activeThreadId || state.guest.threads[0].id;
-  state.activeThreadKey = ensureKnownThread(APP_CONFIG.adminPubkey, tid, null, Date.now());
+  state.activeThreadKey = null;
   if (location.hash.startsWith("#admin")) history.replaceState(null, "", location.pathname);
   setupSubscriptions(); renderAll(); toast("Admin locked");
 }
@@ -4434,7 +5245,8 @@ function confirmWipeGuest() {
       state.guest = loadGuestSession();
       state.messagesByThread.clear(); invalidateThreadSort(); state.knownThreads.clear(); state.reactions.clear(); state.syncedProfilesTo.clear();
       const t = state.guest.threads[0];
-      state.activeThreadKey = ensureKnownThread(APP_CONFIG.adminPubkey, t.id, t.title, t.createdAt);
+      ensureKnownThread(APP_CONFIG.adminPubkey, t.id, t.title, t.createdAt);
+      state.activeThreadKey = null;
       setupSubscriptions(); renderAll(); closeModal(); toast("Session wiped cleanly");
     });
   });
@@ -4446,8 +5258,13 @@ function openForwardModal(msg) {
   for (const key of getVisibleThreadKeys()) {
     if (key === msg.threadKey) continue;
     seenKeys.add(key);
-    const { peerPk } = parseThreadKey(key);
-    targets.push({ key, peerPk, title: state.mode === "admin" ? peerDisplayName(peerPk) : getThreadTitle(key), sub: isPeerOnline(peerPk) ? "Online" : "Conversation" });
+    const { peerPk, isGroup } = parseThreadKey(key);
+    const grp = isGroup ? getGroupByThreadKey(key) : null;
+    targets.push({
+      key, peerPk, isGroup,
+      title: isGroup ? getThreadTitle(key) : (state.mode === "admin" ? peerDisplayName(peerPk) : getThreadTitle(key)),
+      sub: isGroup ? `Group · ${grp?.members?.length || 1} members` : (isPeerOnline(peerPk) ? "Online" : "Conversation")
+    });
   }
   const now = Date.now();
   for (const u of state.onlineLobby.values()) {
@@ -4455,21 +5272,26 @@ function openForwardModal(msg) {
     const key = makeThreadKey(u.pk, u.pk === APP_CONFIG.adminPubkey ? "main" : "dm");
     if (key === msg.threadKey || seenKeys.has(key)) continue;
     seenKeys.add(key);
-    targets.push({ key, peerPk: u.pk, title: u.name, sub: "Online now" });
+    targets.push({ key, peerPk: u.pk, isGroup: false, title: u.name, sub: "Online now" });
   }
   const snippet = describeMessagePreview(msg).slice(0, 90);
   const html = `
     <div class="info-card" style="font-size:12.5px;color:var(--text-secondary)">${escapeHtml(snippet)}</div>
     ${targets.length
-      ? `<div class="fwd-list">${targets.map((t) => `
+      ? `<div class="fwd-list">${targets.map((t) => {
+          const av = t.isGroup
+            ? { kind: "monogram", value: (t.title[0] || "G").toUpperCase(), color: colorFromString(t.key) }
+            : getAvatarForPubkey(t.peerPk);
+          return `
           <button class="fwd-row" data-fwd-key="${escapeHtml(t.key)}" type="button">
-            ${renderAvatarHtml(getAvatarForPubkey(t.peerPk), "sm")}
+            ${renderAvatarHtml(av, "sm")}
             <div style="min-width:0;flex:1">
               <div style="font-size:13.5px;font-weight:550;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.title)}</div>
               <div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(t.sub)}</div>
             </div>
             ${ICONS.forward(15)}
-          </button>`).join("")}</div>`
+          </button>`;
+        }).join("")}</div>`
       : `<div style="text-align:center;color:var(--text-muted);padding:18px 8px">No other conversations or online users yet.</div>`}`;
   openModal("Forward Message", html, (body) => {
     body.querySelectorAll("[data-fwd-key]").forEach((btn) => btn.addEventListener("click", () => {
@@ -4889,12 +5711,16 @@ function handleCustomContextMenu(e) {
   const threadEl = e.target.closest("[data-thread-key]");
   if (threadEl) {
     const key = threadEl.dataset.threadKey;
-    const { peerPk } = parseThreadKey(key);
+    const { peerPk, isGroup } = parseThreadKey(key);
+    const grp = isGroup ? getGroupByThreadKey(key) : null;
     const isPinned = !!state.threadMeta.pinned[key], isMuted = !!state.threadMeta.muted[key];
     const hasUnread = countThreadUnread(key) > 0;
     showContextMenu(x, y, `
-      <button class="pop-item" data-c="vcall" type="button">${ICONS.phone(14)}<span>Voice Call</span></button>
-      <button class="pop-item" data-c="vidcall" type="button">${ICONS.video(14)}<span>Video Call</span></button>
+      ${isGroup
+        ? `<button class="pop-item" data-c="ginvite" type="button">${ICONS.link(14)}<span>Copy Group Invite</span></button>
+           <button class="pop-item" data-c="gadd" type="button">${ICONS.userPlus(14)}<span>Add Member</span></button>`
+        : `<button class="pop-item" data-c="vcall" type="button">${ICONS.phone(14)}<span>Voice Call</span></button>
+           <button class="pop-item" data-c="vidcall" type="button">${ICONS.video(14)}<span>Video Call</span></button>`}
       <div class="pop-sep"></div>
       <button class="pop-item" data-c="unread" type="button">${ICONS.mailUnread(14)}<span>${hasUnread ? "Mark as Read" : "Mark as Unread"}</span></button>
       <button class="pop-item" data-c="pin" type="button">${ICONS.pin(14)}<span>${isPinned ? "Unpin Chat" : "Pin Chat"}</span></button>
@@ -4904,8 +5730,10 @@ function handleCustomContextMenu(e) {
       <div class="pop-sep"></div>
       <button class="pop-item danger" data-c="hide" type="button">${ICONS.trash(14)}<span>Hide Chat</span></button>`,
       (pop) => {
-        pop.querySelector('[data-c="vcall"]').addEventListener("click", () => { hidePopover(); startCallWith(peerPk, false); });
-        pop.querySelector('[data-c="vidcall"]').addEventListener("click", () => { hidePopover(); startCallWith(peerPk, true); });
+        pop.querySelector('[data-c="ginvite"]')?.addEventListener("click", () => { hidePopover(); if (grp) copyText(`${APP_CONFIG.siteUrl.replace(/\/$/, "")}/#g/${encodeGroupInvite(grp)}`, "Group invite link copied"); });
+        pop.querySelector('[data-c="gadd"]')?.addEventListener("click", () => { hidePopover(); if (grp) openAddGroupMemberModal(grp); });
+        pop.querySelector('[data-c="vcall"]')?.addEventListener("click", () => { hidePopover(); primeCallAudioElement(); startCallWith(peerPk, false); });
+        pop.querySelector('[data-c="vidcall"]')?.addEventListener("click", () => { hidePopover(); primeCallAudioElement(); startCallWith(peerPk, true); });
         pop.querySelector('[data-c="unread"]').addEventListener("click", () => { hidePopover(); toggleThreadUnread(key); });
         pop.querySelector('[data-c="pin"]').addEventListener("click", () => { hidePopover(); togglePinThread(key); });
         pop.querySelector('[data-c="rename"]').addEventListener("click", () => { hidePopover(); openRenameModal(key); });
@@ -4928,8 +5756,8 @@ function handleCustomContextMenu(e) {
       <button class="pop-item" data-c="prof" type="button">${ICONS.user(14)}<span>View Profile</span></button>`,
       (pop) => {
         pop.querySelector('[data-c="dm"]').addEventListener("click", () => { hidePopover(); openDmWithPeer(pk); });
-        pop.querySelector('[data-c="vcall"]').addEventListener("click", () => { hidePopover(); startCallWith(pk, false); });
-        pop.querySelector('[data-c="vidcall"]').addEventListener("click", () => { hidePopover(); startCallWith(pk, true); });
+        pop.querySelector('[data-c="vcall"]').addEventListener("click", () => { hidePopover(); primeCallAudioElement(); startCallWith(pk, false); });
+        pop.querySelector('[data-c="vidcall"]').addEventListener("click", () => { hidePopover(); primeCallAudioElement(); startCallWith(pk, true); });
         pop.querySelector('[data-c="friend"]').addEventListener("click", () => { hidePopover(); toggleFriend(pk); });
         pop.querySelector('[data-c="prof"]').addEventListener("click", () => { hidePopover(); openUserProfileModal(pk); });
       });
@@ -5044,6 +5872,7 @@ function selectThread(key) {
   state.editingMsg = null;
   state.unreadWhileScrolled = 0;
   clearBulkSelection();
+  syncSelectedChatVisibility();
   setChatView("chat");
   closeInchatSearch();
 
@@ -5089,7 +5918,7 @@ function togglePinThread(key) {
 
 function hideThread(key) {
   state.threadMeta.hidden[key] = true; saveThreadMeta(state.threadMeta);
-  if (state.activeThreadKey === key) state.activeThreadKey = getVisibleThreadKeys()[0] || null;
+  if (state.activeThreadKey === key) state.activeThreadKey = null;
   renderAll(); toast("Conversation hidden");
 }
 
@@ -5156,9 +5985,38 @@ function clearPendingFile() {
   state.pendingFile = null;
 }
 
+function applyLightboxTransform() {
+  const img = $("lb-active-img");
+  const stage = $("lightbox-stage");
+  const valEl = $("lb-zoom-val");
+  const z = Math.max(1, Math.min(8, state.lightboxZoom || 1));
+  state.lightboxZoom = z;
+  if (z <= 1.001) {
+    state.lightboxPanX = 0;
+    state.lightboxPanY = 0;
+  }
+  if (img) {
+    img.style.transform = `translate3d(${Math.round(state.lightboxPanX)}px, ${Math.round(state.lightboxPanY)}px, 0) scale(${z.toFixed(3)}) rotate(${state.lightboxRot}deg)`;
+  }
+  if (stage) stage.classList.toggle("zoomed", z > 1.01);
+  if (valEl) valEl.textContent = `${Math.round(z * 100)}%`;
+}
+
+function resetLightboxZoom() {
+  state.lightboxZoom = 1;
+  state.lightboxPanX = 0;
+  state.lightboxPanY = 0;
+  state.lightboxRot = 0;
+  applyLightboxTransform();
+}
+
 function openLightbox(src, type = "image") {
   state.lightboxSrc = src;
   state.lightboxWords = [];
+  state.lightboxZoom = 1;
+  state.lightboxPanX = 0;
+  state.lightboxPanY = 0;
+  state.lightboxRot = 0;
   const isImg = type !== "video";
   $("lb-image-tools").hidden = !isImg;
   $("lb-ocr-panel").hidden = true;
@@ -5173,10 +6031,12 @@ function openLightbox(src, type = "image") {
       sel.innerHTML = TRANSLATE_LANGS.map((l) => `<option value="${l.code}">${l.label}</option>`).join("");
     }
   }
+  $("lightbox-stage").classList.remove("zoomed", "dragging");
   $("lightbox-stage").innerHTML = isImg
     ? `<img id="lb-active-img" src="${escapeHtml(src)}" alt="Preview" crossorigin="anonymous" /><div id="lb-ocr-overlay" class="lb-ocr-overlay"></div>`
     : `<video src="${escapeHtml(src)}" controls autoplay playsinline></video>`;
   $("lightbox").hidden = false;
+  if (isImg) applyLightboxTransform();
 }
 
 async function runLightboxOcr() {
@@ -5249,6 +6109,16 @@ function parseInitialHash() {
     const remembered = loadRememberedAdmin();
     if (remembered && remembered.pk === APP_CONFIG.adminPubkey) { state.admin = remembered; state.mode = "admin"; }
     else setTimeout(() => openAdminModal(), 120);
+  } else if (hash.startsWith("#g/")) {
+    const grp = decodeGroupInvite(hash.slice(3));
+    if (grp) {
+      setTimeout(() => {
+        const key = saveGroup(grp);
+        selectThread(key);
+        toast(`Joined E2EE group "${grp.name}"!`);
+        history.replaceState(null, "", location.pathname);
+      }, 160);
+    }
   } else if (hash.startsWith("#u/")) {
     const pk = decodeURIComponent(hash.slice(3).split("/")[0] || "").trim().toLowerCase();
     if (/^[0-9a-f]{64}$/.test(pk)) {
@@ -5335,6 +6205,18 @@ function wireEvents() {
   $("nav-account").addEventListener("click", () => { closeMobileSidebar(); openAccountModal(); });
   $("btn-keep-memo").addEventListener("click", () => { closeMobileSidebar(); openKeepMemo(); });
   $("btn-open-saved").addEventListener("click", () => { closeMobileSidebar(); openSavedModal(); });
+  $("btn-new-group")?.addEventListener("click", () => { closeMobileSidebar(); openCreateGroupModal(); });
+
+  // WhatsApp-style No-Chat-Selected Landing View quick action chips
+  $("chat-unselected-view")?.addEventListener("click", (e) => {
+    const act = e.target.closest("[data-unselected-act]")?.dataset.unselectedAct;
+    if (!act) return;
+    if (act === "new-dm") createNewAdminThread();
+    else if (act === "new-group") openCreateGroupModal();
+    else if (act === "online") { openMobileSidebar(); switchSidebarTab("online"); }
+    else if (act === "themes") openThemesModal();
+    else if (act === "recover") openMessageRecoveryModal();
+  });
 
   // Per-chat Chat / Albums / Notes / Code tabs + Real Games button
   document.querySelectorAll(".cv-tab").forEach((b) => b.addEventListener("click", () => setChatView(b.dataset.cview)));
@@ -5378,12 +6260,20 @@ function wireEvents() {
 
   // Topbar
   $("btn-command-tablet").addEventListener("click", () => openHub("quick"));
-  $("btn-peer-header").addEventListener("click", () => { state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
-  $("btn-voice-call").addEventListener("click", () => { const { peerPk } = parseThreadKey(state.activeThreadKey); if (peerPk) startCallWith(peerPk, false); });
-  $("btn-video-call").addEventListener("click", () => { const { peerPk } = parseThreadKey(state.activeThreadKey); if (peerPk) startCallWith(peerPk, true); });
+  $("btn-peer-header").addEventListener("click", () => { if (!state.activeThreadKey) return; state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
+  $("btn-voice-call").addEventListener("click", () => {
+    if (!state.activeThreadKey || isGroupThread(state.activeThreadKey) || isKeepThread(state.activeThreadKey)) return;
+    const { peerPk } = parseThreadKey(state.activeThreadKey);
+    if (peerPk) { primeCallAudioElement(); startCallWith(peerPk, false); }
+  });
+  $("btn-video-call").addEventListener("click", () => {
+    if (!state.activeThreadKey || isGroupThread(state.activeThreadKey) || isKeepThread(state.activeThreadKey)) return;
+    const { peerPk } = parseThreadKey(state.activeThreadKey);
+    if (peerPk) { primeCallAudioElement(); startCallWith(peerPk, true); }
+  });
   $("btn-topbar-themes").addEventListener("click", openThemesModal);
-  $("btn-chat-search").addEventListener("click", () => state.inchatOpen ? closeInchatSearch() : openInchatSearch());
-  $("btn-inspector-toggle").addEventListener("click", () => { state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
+  $("btn-chat-search").addEventListener("click", () => { if (state.activeThreadKey) state.inchatOpen ? closeInchatSearch() : openInchatSearch(); });
+  $("btn-inspector-toggle").addEventListener("click", () => { if (!state.activeThreadKey) return; state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
   $("btn-close-inspector").addEventListener("click", () => { state.inspectorOpen = false; renderInspector(); });
   $("context-strip-btn").addEventListener("click", () => { state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
 
@@ -5410,8 +6300,8 @@ function wireEvents() {
   $("pinned-msg-jump").addEventListener("click", () => { const p = state.threadMeta.pinnedMsgs?.[state.activeThreadKey]; if (p?.id) jumpToMessage(p.id); });
   $("pinned-msg-clear").addEventListener("click", () => { if (!state.activeThreadKey) return; delete state.threadMeta.pinnedMsgs[state.activeThreadKey]; saveThreadMeta(state.threadMeta); renderPinnedMsgBar(); });
 
-  // Call buttons + Audio Unlock + Mic Switcher + ICE Reconnect
-  $("btn-call-accept").addEventListener("click", () => callMgr.acceptIncoming());
+  // Call buttons + Synchronous Audio Unlock + Mic Switcher + ICE Reconnect
+  $("btn-call-accept").addEventListener("click", () => { primeCallAudioElement(); callMgr.acceptIncoming(); });
   $("btn-call-decline").addEventListener("click", () => callMgr.rejectIncoming());
   $("btn-call-hangup").addEventListener("click", () => callMgr.endCall(true, "Call ended"));
   $("call-mini-end").addEventListener("click", () => callMgr.endCall(true, "Call ended"));
@@ -5428,29 +6318,34 @@ function wireEvents() {
     toast(ok ? "Microphone switched" : "Could not switch microphone");
   });
 
-  // Friend's Power Control: Shift + Drag across messages to bulk-select for Shift + Backspace delete!
+  // Stable Scroll-Content-Anchored Shift + Drag across messages (ZERO viewport jump / runaway scroll bug!)
   let shiftDrag = null;
   let suppressNextShiftClick = false;
   $("message-stream").addEventListener("pointerdown", (e) => {
     if (!e.shiftKey || e.button !== 0 || e.pointerType === "touch") return;
     if (e.target.closest("a, button, input, video, iframe")) return;
-    shiftDrag = { startY: e.clientY, active: false };
+    const scrollEl = $("message-scroll");
+    const sr = scrollEl.getBoundingClientRect();
+    shiftDrag = { startContentY: e.clientY - sr.top + scrollEl.scrollTop, active: false };
   });
   window.addEventListener("pointermove", (e) => {
     if (!shiftDrag) return;
     if (!e.shiftKey) { shiftDrag = null; return; }
-    if (!shiftDrag.active && Math.abs(e.clientY - shiftDrag.startY) > 14) {
+    const scrollEl = $("message-scroll");
+    const sr = scrollEl.getBoundingClientRect();
+    const curContentY = e.clientY - sr.top + scrollEl.scrollTop;
+    if (!shiftDrag.active && Math.abs(curContentY - shiftDrag.startContentY) > 14) {
       shiftDrag.active = true;
       window.getSelection?.()?.removeAllRanges?.();
     }
     if (!shiftDrag.active) return;
     e.preventDefault();
-    const minY = Math.min(shiftDrag.startY, e.clientY);
-    const maxY = Math.max(shiftDrag.startY, e.clientY);
+    const minY = Math.min(shiftDrag.startContentY, curContentY);
+    const maxY = Math.max(shiftDrag.startContentY, curContentY);
     for (const [mid, el] of dom.nodes.entries()) {
-      const r = el.getBoundingClientRect();
-      const overlaps = r.bottom >= minY && r.top <= maxY;
-      setMsgBulkSelected(mid, overlaps);
+      const top = el.offsetTop;
+      const bottom = top + el.offsetHeight;
+      setMsgBulkSelected(mid, bottom >= minY && top <= maxY);
     }
     updateBulkBar();
   });
@@ -5463,7 +6358,7 @@ function wireEvents() {
     shiftDrag = null;
   });
 
-  // Message Stream delegated clicks (Discord Shift+Click unsend, Shift+Range select & Alt+Click mark unread!)
+  // Message Stream delegated clicks (Safe Shift+Click toggle selection, Hover Trash instant unsend, Alt+Click mark unread!)
   $("message-stream").addEventListener("click", (e) => {
     const retryBtn = e.target.closest("[data-retry-msg]");
     if (retryBtn) { retryMessageSend(retryBtn.dataset.retryMsg, false); return; }
@@ -5478,15 +6373,8 @@ function wireEvents() {
         e.preventDefault();
         window.getSelection?.()?.removeAllRanges?.();
         const mid = row.dataset.msgId;
-        if (state.selectedMsgIds.size > 0) {
-          setMsgBulkSelected(mid, !state.selectedMsgIds.has(mid));
-          updateBulkBar();
-        } else if (row.classList.contains("outgoing")) {
-          unsendMessage(mid, { offerUndo: true });
-        } else {
-          setMsgBulkSelected(mid, true);
-          updateBulkBar();
-        }
+        setMsgBulkSelected(mid, !state.selectedMsgIds.has(mid));
+        updateBulkBar();
         return;
       }
     }
@@ -5530,7 +6418,7 @@ function wireEvents() {
     const jump = e.target.closest("[data-jump-msg]");
     if (jump) { jumpToMessage(jump.dataset.jumpMsg); return; }
 
-    const userSpan = e.target.closest(".msg-author[data-user-pk]");
+    const userSpan = e.target.closest("[data-user-pk]");
     if (userSpan && userSpan.dataset.userPk !== activeIdentity().pk) { openUserProfileModal(userSpan.dataset.userPk); return; }
 
     const rChip = e.target.closest("[data-react-msg]");
@@ -5564,6 +6452,13 @@ function wireEvents() {
       else if (a === "themes") openThemesModal();
       else if (a === "online") { openMobileSidebar(); switchSidebarTab("online"); }
       else if (a === "copy-site") copyText(APP_CONFIG.siteUrl, "Link copied");
+      else if (a === "copy-ginvite") {
+        const grp = getGroupByThreadKey(state.activeThreadKey);
+        if (grp) copyText(`${APP_CONFIG.siteUrl.replace(/\/$/, "")}/#g/${encodeGroupInvite(grp)}`, "Group invite link copied");
+      } else if (a === "add-gmem") {
+        const grp = getGroupByThreadKey(state.activeThreadKey);
+        if (grp) openAddGroupMemberModal(grp);
+      }
     }
   });
 
@@ -5886,10 +6781,26 @@ function wireEvents() {
   $("gif-grid").addEventListener("click", (e) => {
     const cell = e.target.closest("[data-gif-send]");
     if (!cell) return;
+    hideGifHoverPreview();
     const item = state.gifItemsMap.get(cell.dataset.gifSend);
     if (!item) return;
     sendMessage("", null, { gif: { url: item.url, thumb: item.thumb, title: item.title, w: item.w, h: item.h, provider: item.provider } });
   });
+  // Full-Size GIF Hover Pop-Out Preview (Discord / GIPHY style — see entire uncropped GIF on hover!)
+  $("gif-grid").addEventListener("mouseover", (e) => {
+    if (window.innerWidth <= 820) return;
+    const cell = e.target.closest("[data-gif-send]");
+    if (!cell) return;
+    const item = state.gifItemsMap.get(cell.dataset.gifSend);
+    if (!item?.url) return;
+    const box = $("gif-hover-preview");
+    const img = $("gif-hover-img");
+    const cap = $("gif-hover-cap");
+    if (img.src !== item.url) img.src = item.url;
+    cap.textContent = item.title || "GIF Preview";
+    box.hidden = false;
+  });
+  $("gif-grid").addEventListener("mouseleave", hideGifHoverPreview);
 
   // Live GIPHY Stickers + Google Noto Animated Stickers + Custom Upload wiring
   let stkSearchTimer = null;
@@ -6062,6 +6973,29 @@ function wireEvents() {
   $("btn-cancel-edit").addEventListener("click", cancelEdit);
   $("btn-clear-reply").addEventListener("click", () => { state.replyTarget = null; renderStaging(); });
   $("btn-clear-media").addEventListener("click", () => { clearPendingFile(); renderStaging(); updateSendButton(); });
+  $("btn-edit-media")?.addEventListener("click", () => {
+    if (!state.pendingFile || state.pendingFile.kind !== "image") return;
+    const origFile = state.pendingFile.file;
+    openModal("Edit Image (Crop, Rotate & Flip)", `<div class="picker-status">Loading image editor…</div>`, async (body) => {
+      try {
+        state.activeModalCleanup = await mountImageEditor(body, origFile, {
+          onApply: (editedFile) => {
+            state.activeModalCleanup = null;
+            closeModal();
+            stageFile(editedFile);
+            toast("Image edited");
+          },
+          onCancel: () => {
+            state.activeModalCleanup = null;
+            closeModal();
+          }
+        });
+      } catch {
+        toast("Could not load image editor");
+        closeModal();
+      }
+    });
+  });
 
   // Voice Note Recorder (with Baileys-style live "recording audio…" presence!)
   let recPresenceTimer = null;
@@ -6106,7 +7040,12 @@ function wireEvents() {
     const id = activeIdentity();
     toast("Encrypting voice note…", 1500);
     try {
-      const prepared = await prepareEncryptedMedia(rec.blob, id.sk, id.pk, { name: `voice-${Date.now()}.webm`, durationSec: rec.durationSec });
+      const ext = rec.mime?.includes("ogg") ? "ogg" : (rec.mime?.includes("mp4") ? "m4a" : "webm");
+      const prepared = await prepareEncryptedMedia(rec.blob, id.sk, id.pk, {
+        name: `voice-${Date.now()}.${ext}`,
+        durationSec: rec.durationSec,
+        forceKind: "audio"
+      });
       await sendMessage("", prepared);
     } catch (err) { toast(err.message || "Voice send failed"); }
   });
@@ -6139,8 +7078,16 @@ function wireEvents() {
   });
   document.querySelectorAll("#hub-sound-group .hub-opt").forEach((b) => b.addEventListener("click", () => {
     state.prefs.sound = b.dataset.sound; savePrefs(state.prefs); scheduleVaultSync(); updateHubRightPane();
-    if (state.prefs.sound !== "off") playTone("receive", state.prefs.sound);
+    if (state.prefs.sound !== "off") sfx("receive");
   }));
+  $("hub-sound-pack")?.addEventListener("change", (e) => {
+    state.prefs.soundPack = e.target.value || "auto";
+    savePrefs(state.prefs);
+    scheduleVaultSync();
+    if (state.prefs.sound !== "off") sfx("receive");
+    const p = SOUND_PACKS.find((x) => x.id === state.prefs.soundPack);
+    toast(`Sound pack: ${p?.name || state.prefs.soundPack}`);
+  });
   document.querySelectorAll("#hub-density-seg .hub-seg-btn").forEach((b) => b.addEventListener("click", () => setDensity(b.dataset.density)));
   $("hub-toggle-silent").addEventListener("click", () => {
     state.prefs.silentDefault = !state.prefs.silentDefault; savePrefs(state.prefs); scheduleVaultSync(); updateHubRightPane();
@@ -6154,7 +7101,46 @@ function wireEvents() {
   $("hub-toggle-discord").addEventListener("click", () => { state.prefs.notifyDiscord = !state.prefs.notifyDiscord; savePrefs(state.prefs); scheduleVaultSync(); updateHubRightPane(); });
   $("hub-footer-status").addEventListener("click", () => { closeHub(); state.mode === "admin" ? lockAdminMode() : openAdminModal(); });
 
-  // Lightbox OCR & Instant Translate controls
+  // Lightbox Smooth Scroll-Wheel Zoom (1x-8x), Pan, Rotate + OCR & Instant Translate controls
+  $("btn-lb-zin")?.addEventListener("click", () => { state.lightboxZoom = Math.min(8, state.lightboxZoom * 1.35); applyLightboxTransform(); });
+  $("btn-lb-zout")?.addEventListener("click", () => { state.lightboxZoom = Math.max(1, state.lightboxZoom / 1.35); applyLightboxTransform(); });
+  $("btn-lb-rot")?.addEventListener("click", () => { state.lightboxRot = (state.lightboxRot + 90) % 360; applyLightboxTransform(); });
+  $("btn-lb-zreset")?.addEventListener("click", resetLightboxZoom);
+
+  $("lightbox").addEventListener("wheel", (e) => {
+    if ($("lightbox").hidden || !$("lb-active-img")) return;
+    if (e.target.closest(".lb-ocr-panel")) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    state.lightboxZoom = Math.max(1, Math.min(8, state.lightboxZoom * factor));
+    applyLightboxTransform();
+  }, { passive: false });
+
+  let lbPan = null;
+  $("lightbox-stage").addEventListener("pointerdown", (e) => {
+    if (state.lightboxZoom <= 1.01 || !$("lb-active-img")) return;
+    e.preventDefault();
+    lbPan = { startX: e.clientX, startY: e.clientY, origX: state.lightboxPanX, origY: state.lightboxPanY };
+    $("lightbox-stage").classList.add("dragging");
+    $("lightbox-stage").setPointerCapture?.(e.pointerId);
+  });
+  $("lightbox-stage").addEventListener("pointermove", (e) => {
+    if (!lbPan) return;
+    state.lightboxPanX = lbPan.origX + (e.clientX - lbPan.startX);
+    state.lightboxPanY = lbPan.origY + (e.clientY - lbPan.startY);
+    applyLightboxTransform();
+  });
+  window.addEventListener("pointerup", () => {
+    if (!lbPan) return;
+    lbPan = null;
+    $("lightbox-stage")?.classList.remove("dragging");
+  });
+  $("lightbox-stage").addEventListener("dblclick", () => {
+    if (!$("lb-active-img")) return;
+    if (state.lightboxZoom > 1.2) resetLightboxZoom();
+    else { state.lightboxZoom = 2.6; applyLightboxTransform(); }
+  });
+
   $("btn-lb-ocr").addEventListener("click", runLightboxOcr);
   $("btn-lb-translate").addEventListener("click", runLightboxTranslate);
   $("btn-lb-copy-ocr").addEventListener("click", () => copyText($("lb-ocr-text").value, "Extracted text copied"));
@@ -6198,7 +7184,14 @@ function wireEvents() {
       if (!$("popover-menu").hidden) { hidePopover(); return; }
       if (state.emojiOpen) { closeEmojiPicker(); return; }
       if (state.shortcodeActive) { closeShortcodePopup(); return; }
-      if (state.hubOpen) { closeHub(); return; }
+      if (!$("lightbox").hidden && $("lb-active-img") && !inEditable) {
+      if (e.key === "+" || e.key === "=") { e.preventDefault(); state.lightboxZoom = Math.min(8, state.lightboxZoom * 1.3); applyLightboxTransform(); return; }
+      if (e.key === "-" || e.key === "_") { e.preventDefault(); state.lightboxZoom = Math.max(1, state.lightboxZoom / 1.3); applyLightboxTransform(); return; }
+      if (e.key === "0") { e.preventDefault(); resetLightboxZoom(); return; }
+      if (e.key.toLowerCase() === "r") { e.preventDefault(); state.lightboxRot = (state.lightboxRot + 90) % 360; applyLightboxTransform(); return; }
+    }
+
+    if (state.hubOpen) { closeHub(); return; }
       if (!$("modal-overlay").hidden) { closeModal(); return; }
       if (state.inchatOpen) { closeInchatSearch(); return; }
       if (state.editingMsg) { cancelEdit(); return; }
@@ -6211,6 +7204,13 @@ function wireEvents() {
         scrollToBottom(false);
       }
       return;
+    }
+
+    if (!$("lightbox").hidden && $("lb-active-img") && !inEditable) {
+      if (e.key === "+" || e.key === "=") { e.preventDefault(); state.lightboxZoom = Math.min(8, state.lightboxZoom * 1.3); applyLightboxTransform(); return; }
+      if (e.key === "-" || e.key === "_") { e.preventDefault(); state.lightboxZoom = Math.max(1, state.lightboxZoom / 1.3); applyLightboxTransform(); return; }
+      if (e.key === "0") { e.preventDefault(); resetLightboxZoom(); return; }
+      if (e.key.toLowerCase() === "r") { e.preventDefault(); state.lightboxRot = (state.lightboxRot + 90) % 360; applyLightboxTransform(); return; }
     }
 
     if (state.hubOpen) {
@@ -6363,8 +7363,11 @@ async function init() {
   for (const t of state.guest.threads) {
     ensureKnownThread(APP_CONFIG.adminPubkey, t.id, t.title, t.createdAt);
   }
-  const activeTid = state.guest.activeThreadId || state.guest.threads[0].id;
-  state.activeThreadKey = makeThreadKey(APP_CONFIG.adminPubkey, activeTid);
+  for (const grp of Object.values(getGroupsMap())) {
+    if (grp?.id) ensureGroupThread(grp);
+  }
+  // WhatsApp Web style: NEVER auto-open a random chat on reload unless a deep link (#u/, #g/, #admin/) is opened!
+  state.activeThreadKey = null;
 
   parseInitialHash();
 

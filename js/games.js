@@ -1,7 +1,7 @@
 // Real Online Multiplayer Games & Live Match Invites (ZERO AI-generated canvas games!)
 // Powered by the real Lichess Open Challenge API + real multiplayer party/browser games.
 
-import { escapeHtml } from "./markdown.js?v=3008";
+import { escapeHtml } from "./markdown.js?v=3009";
 
 export const REAL_GAMES = [
   {

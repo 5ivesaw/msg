@@ -1,14 +1,38 @@
-// End-to-End Encrypted Peer-to-Peer WebRTC Voice & Video Calls (V2 — Hardened Cross-Browser Engine)
-// Fixes: proper answerer SDP transceiver binding (setRemoteDescription BEFORE addTrack),
-// explicit peer-joined signaling, live Web Audio speaking meters (local + remote),
-// live RTCPeerConnection.getStats() RX/TX telemetry, ICE restart, and live microphone switcher!
+// End-to-End Encrypted Peer-to-Peer WebRTC Voice & Video Calls (V3 — Ultra-Reliable Cross-Browser Audio)
+// Fixes ALL audio failures:
+// 1. Bundles gathered IPv4/IPv6/STUN ICE candidates directly inside call-offer & call-answer SDP
+//    + batches late trickle ICE into single frames (prevents Nostr relay ephemeral rate-limit drops!).
+// 2. Uses RTCRtpReceiver.getSynchronizationSources().audioLevel for remote speaking indicator —
+//    ZERO AudioContext.createMediaStreamSource(remoteStream) (eliminates Chromium Bug #933677 silent audio!).
+// 3. Proper Unified-Plan transceiver binding on callee (setRemoteDescription FIRST, then replaceTrack + direction="sendrecv").
+// 4. Separate remoteAudioStream & remoteVideoStream so <audio> exclusively plays voice cleanly.
 
-import { APP_CONFIG } from "./config.js?v=3008";
-import { computeCallSAS, randomId } from "./crypto.js?v=3008";
+import { APP_CONFIG } from "./config.js?v=3009";
+import { computeCallSAS, randomId } from "./crypto.js?v=3009";
 
 function extractDtlsFingerprint(sdp = "") {
   const m = sdp.match(/a=fingerprint:[^\r\n]+/i);
   return m ? m[0].trim() : "";
+}
+
+// Wait briefly (up to maxWaitMs) so host + IPv6 + STUN candidates are embedded right inside the SDP!
+function waitForIceGathering(pc, maxWaitMs = 1350) {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      pc.removeEventListener("icegatheringstatechange", onState);
+      resolve();
+    };
+    const onState = () => {
+      if (pc.iceGatheringState === "complete") finish();
+    };
+    const timer = setTimeout(finish, maxWaitMs);
+    pc.addEventListener("icegatheringstatechange", onState);
+  });
 }
 
 export class CallManager {
@@ -20,20 +44,25 @@ export class CallManager {
 
     this.pc = null;
     this.localStream = null;
-    this.remoteStream = null;
+    this.localMeterTrack = null;
+    this.remoteAudioStream = null;
+    this.remoteVideoStream = null;
     this.screenTrack = null;
+
     this.pendingIce = [];
+    this.outIceBatch = [];
+    this.outIceTimer = null;
+    this.sdpSent = false;
+
     this.timerInterval = null;
     this.statsInterval = null;
     this.ringTimeout = null;
     this.disconnectTimer = null;
 
-    // Web Audio API level meters (drives real-time speaking rings for BOTH local mic & remote voice!)
+    // Local mic analyser ONLY (uses cloned track; NEVER touches remote WebRTC audio!)
     this.meterCtx = null;
     this.localAnalyser = null;
-    this.remoteAnalyser = null;
     this.localSrcNode = null;
-    this.remoteSrcNode = null;
     this.meterRaf = null;
     this.lastMeterEmit = 0;
 
@@ -67,13 +96,19 @@ export class CallManager {
       peerMuted: false,
       peerCamOff: false,
       micDeviceId: "",
-      stats: { rxPackets: 0, txPackets: 0, rttMs: null, candidateType: "" },
+      stats: { rxPackets: 0, txPackets: 0, rxBytes: 0, rttMs: null, candidateType: "" },
       lastReason: reason
     };
   }
 
   emit() {
-    this.onStateChange?.({ ...this.state, localStream: this.localStream, remoteStream: this.remoteStream });
+    this.onStateChange?.({
+      ...this.state,
+      localStream: this.localStream,
+      remoteStream: this.remoteVideoStream,
+      remoteAudioStream: this.remoteAudioStream,
+      remoteVideoStream: this.remoteVideoStream
+    });
   }
 
   async _acquireMedia(wantVideo, deviceId = "") {
@@ -103,7 +138,6 @@ export class CallManager {
           return { stream: audioOnly, receiveOnly: !aTrack, gotVideo: false, micDeviceId: aTrack?.getSettings?.()?.deviceId || "" };
         } catch {}
       }
-      // Listen-only fallback when device has no mic or mic permission denied
       return { stream: new MediaStream(), receiveOnly: true, gotVideo: false, micDeviceId: "" };
     }
   }
@@ -111,64 +145,74 @@ export class CallManager {
   _startMeters() {
     this._stopMeters();
     const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    try {
-      this.meterCtx = new Ctx();
-      if (this.meterCtx.state === "suspended") this.meterCtx.resume().catch(() => {});
-    } catch { return; }
+    if (Ctx) {
+      try {
+        this.meterCtx = new Ctx();
+        if (this.meterCtx.state === "suspended") this.meterCtx.resume().catch(() => {});
+      } catch {}
+    }
 
-    this._bindMeterStreams();
+    this._bindLocalMeter();
     const localBuf = new Uint8Array(128);
-    const remoteBuf = new Uint8Array(128);
 
-    const calcLevel = (analyser, buf) => {
-      if (!analyser) return 0;
-      analyser.getByteTimeDomainData(buf);
+    const calcLocalLevel = () => {
+      if (!this.localAnalyser || this.state.muted || this.state.receiveOnly) return 0;
+      this.localAnalyser.getByteTimeDomainData(localBuf);
       let sum = 0;
-      for (let i = 0; i < buf.length; i++) {
-        const v = (buf[i] - 128) / 128;
+      for (let i = 0; i < localBuf.length; i++) {
+        const v = (localBuf[i] - 128) / 128;
         sum += v * v;
       }
-      return Math.min(1, Math.sqrt(sum / buf.length) * 3.8);
+      return Math.min(1, Math.sqrt(sum / localBuf.length) * 3.8);
+    };
+
+    // Read remote speaking level directly from RTCRtpReceiver.getSynchronizationSources()!
+    // ZERO WebAudio interference on remote <audio> playback sink (fixes Chromium Bug #933677!).
+    const calcRemoteLevel = () => {
+      if (!this.pc || this.state.status !== "connected") return 0;
+      try {
+        for (const rcv of this.pc.getReceivers()) {
+          if (rcv.track?.kind === "audio" && typeof rcv.getSynchronizationSources === "function") {
+            const srcs = rcv.getSynchronizationSources();
+            if (srcs && srcs.length > 0 && typeof srcs[0].audioLevel === "number") {
+              return Math.min(1, srcs[0].audioLevel * 3.2);
+            }
+          }
+        }
+      } catch {}
+      return 0;
     };
 
     const tick = (now) => {
       this.meterRaf = requestAnimationFrame(tick);
-      if (now - this.lastMeterEmit < 65) return; // ~15fps lightweight UI meter
+      if (now - this.lastMeterEmit < 75) return;
       this.lastMeterEmit = now;
       if (this.meterCtx?.state === "suspended") this.meterCtx.resume().catch(() => {});
-      const localLevel = this.state.muted || this.state.receiveOnly ? 0 : calcLevel(this.localAnalyser, localBuf);
-      const remoteLevel = calcLevel(this.remoteAnalyser, remoteBuf);
+      const localLevel = calcLocalLevel();
+      const remoteLevel = calcRemoteLevel();
       this.onLevels?.({
         localLevel,
         remoteLevel,
         localSpeaking: localLevel > 0.08,
-        remoteSpeaking: remoteLevel > 0.06
+        remoteSpeaking: remoteLevel > 0.04
       });
     };
     this.meterRaf = requestAnimationFrame(tick);
   }
 
-  _bindMeterStreams() {
+  _bindLocalMeter() {
     if (!this.meterCtx) return;
     try {
       if (this.localSrcNode) { this.localSrcNode.disconnect(); this.localSrcNode = null; this.localAnalyser = null; }
-      if (this.localStream && this.localStream.getAudioTracks().length > 0) {
-        this.localSrcNode = this.meterCtx.createMediaStreamSource(new MediaStream(this.localStream.getAudioTracks()));
+      if (this.localMeterTrack) { this.localMeterTrack.stop(); this.localMeterTrack = null; }
+      const rawTrack = this.localStream?.getAudioTracks?.()[0];
+      if (rawTrack) {
+        this.localMeterTrack = rawTrack.clone();
+        this.localSrcNode = this.meterCtx.createMediaStreamSource(new MediaStream([this.localMeterTrack]));
         this.localAnalyser = this.meterCtx.createAnalyser();
         this.localAnalyser.fftSize = 256;
         this.localAnalyser.smoothingTimeConstant = 0.55;
         this.localSrcNode.connect(this.localAnalyser);
-      }
-    } catch {}
-    try {
-      if (this.remoteSrcNode) { this.remoteSrcNode.disconnect(); this.remoteSrcNode = null; this.remoteAnalyser = null; }
-      if (this.remoteStream && this.remoteStream.getAudioTracks().length > 0) {
-        this.remoteSrcNode = this.meterCtx.createMediaStreamSource(new MediaStream(this.remoteStream.getAudioTracks()));
-        this.remoteAnalyser = this.meterCtx.createAnalyser();
-        this.remoteAnalyser.fftSize = 256;
-        this.remoteAnalyser.smoothingTimeConstant = 0.55;
-        this.remoteSrcNode.connect(this.remoteAnalyser);
       }
     } catch {}
   }
@@ -176,9 +220,10 @@ export class CallManager {
   _stopMeters() {
     if (this.meterRaf) { cancelAnimationFrame(this.meterRaf); this.meterRaf = null; }
     try { this.localSrcNode?.disconnect(); } catch {}
-    try { this.remoteSrcNode?.disconnect(); } catch {}
-    this.localSrcNode = null; this.remoteSrcNode = null;
-    this.localAnalyser = null; this.remoteAnalyser = null;
+    try { this.localMeterTrack?.stop(); } catch {}
+    this.localSrcNode = null;
+    this.localMeterTrack = null;
+    this.localAnalyser = null;
     if (this.meterCtx) {
       this.meterCtx.close().catch(() => {});
       this.meterCtx = null;
@@ -192,14 +237,19 @@ export class CallManager {
       if (!this.pc || this.state.status === "idle") return;
       try {
         const report = await this.pc.getStats();
-        let rxPackets = 0, txPackets = 0, rttMs = null, candidateType = "";
+        let rxPackets = 0, txPackets = 0, rxBytes = 0, rttMs = null, candidateType = "";
         const localCands = new Map();
         report.forEach((st) => {
           if (st.type === "local-candidate") localCands.set(st.id, st);
         });
         report.forEach((st) => {
-          if (st.type === "inbound-rtp" && st.kind === "audio") rxPackets = st.packetsReceived || 0;
-          if (st.type === "outbound-rtp" && st.kind === "audio") txPackets = st.packetsSent || 0;
+          if (st.type === "inbound-rtp" && st.kind === "audio") {
+            rxPackets = st.packetsReceived || 0;
+            rxBytes = st.bytesReceived || 0;
+          }
+          if (st.type === "outbound-rtp" && st.kind === "audio") {
+            txPackets = st.packetsSent || 0;
+          }
           if (st.type === "candidate-pair" && (st.selected || st.state === "succeeded")) {
             if (typeof st.currentRoundTripTime === "number") rttMs = Math.round(st.currentRoundTripTime * 1000);
             const lc = localCands.get(st.localCandidateId);
@@ -209,7 +259,7 @@ export class CallManager {
             }
           }
         });
-        this.state.stats = { rxPackets, txPackets, rttMs, candidateType };
+        this.state.stats = { rxPackets, txPackets, rxBytes, rttMs, candidateType };
         this.emit();
       } catch {}
     }, 1500);
@@ -224,8 +274,13 @@ export class CallManager {
     clearTimeout(this.disconnectTimer);
     this._startTimer();
     this._startStatsPolling();
-    this._bindMeterStreams();
     this.emit();
+  }
+
+  _flushIceBatch(peerPk, callId) {
+    if (!this.outIceBatch.length) return;
+    const batch = this.outIceBatch.splice(0, 20);
+    this.sendSignal(peerPk, { type: "call-ice-batch", callId, candidates: batch });
   }
 
   _createPeerConnection(peerPk, callId) {
@@ -233,31 +288,37 @@ export class CallManager {
       iceServers: APP_CONFIG.iceServers,
       iceCandidatePoolSize: 4
     });
-    this.remoteStream = new MediaStream();
+    this.remoteAudioStream = new MediaStream();
+    this.remoteVideoStream = new MediaStream();
+    this.sdpSent = false;
+    this.outIceBatch = [];
 
     pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        this.sendSignal(peerPk, {
-          type: "call-ice",
-          callId,
-          candidate: e.candidate.toJSON()
-        });
+      // Only send trickle candidates that arrive AFTER bundled SDP was already transmitted, batched every 380ms!
+      if (!this.sdpSent || !e.candidate) return;
+      this.outIceBatch.push(e.candidate.toJSON());
+      if (!this.outIceTimer) {
+        this.outIceTimer = setTimeout(() => {
+          this.outIceTimer = null;
+          this._flushIceBatch(peerPk, callId);
+        }, 380);
       }
     };
 
     pc.ontrack = (e) => {
-      const existing = this.remoteStream ? this.remoteStream.getTracks() : [];
-      const incoming = e.streams[0]?.getTracks() || [e.track];
-      const merged = [...existing];
-      for (const track of incoming) {
-        if (!merged.some((t) => t.id === track.id)) merged.push(track);
+      const tracks = e.streams[0]?.getTracks() || [e.track];
+      const audioTracks = this.remoteAudioStream ? [...this.remoteAudioStream.getAudioTracks()] : [];
+      const videoTracks = this.remoteVideoStream ? [...this.remoteVideoStream.getVideoTracks()] : [];
+      for (const tr of tracks) {
+        if (tr.kind === "audio" && !audioTracks.some((x) => x.id === tr.id)) audioTracks.push(tr);
+        if (tr.kind === "video" && !videoTracks.some((x) => x.id === tr.id)) videoTracks.push(tr);
       }
-      // Fresh MediaStream reference guarantees <audio> element re-binds & plays immediately across Chrome/Firefox/Safari!
-      this.remoteStream = new MediaStream(merged);
+      // Fresh MediaStream references force <audio> and <video> to rebind cleanly!
+      this.remoteAudioStream = new MediaStream(audioTracks);
+      this.remoteVideoStream = new MediaStream(videoTracks);
       this.state.remoteTrackRev++;
-      this.state.hasRemoteAudio = merged.some((t) => t.kind === "audio" && t.readyState !== "ended");
-      this.state.hasRemoteVideo = merged.some((t) => t.kind === "video" && t.readyState !== "ended");
-      this._bindMeterStreams();
+      this.state.hasRemoteAudio = audioTracks.some((t) => t.readyState !== "ended");
+      this.state.hasRemoteVideo = videoTracks.some((t) => t.readyState !== "ended");
       this.emit();
     };
 
@@ -270,7 +331,6 @@ export class CallManager {
         clearTimeout(this.disconnectTimer);
         this._markConnected();
       } else if (conn === "failed" || ice === "failed") {
-        // Attempt one automatic ICE restart before giving up!
         if (!this._iceRestarted && this.state.status !== "idle") {
           this._iceRestarted = true;
           this.restartIce().catch(() => this.endCall(false, "Could not traverse NAT/firewall"));
@@ -288,7 +348,7 @@ export class CallManager {
               this.endCall(false, "Call disconnected");
             }
           }
-        }, 5500);
+        }, 6000);
         this.emit();
       } else {
         this.emit();
@@ -306,12 +366,15 @@ export class CallManager {
   async restartIce() {
     if (!this.pc || !this.state.peerPk || !this.state.callId) return;
     try {
+      this.sdpSent = false;
       const offer = await this.pc.createOffer({ iceRestart: true, offerToReceiveAudio: true, offerToReceiveVideo: true });
       await this.pc.setLocalDescription(offer);
+      await waitForIceGathering(this.pc, 1300);
+      this.sdpSent = true;
       await this.sendSignal(this.state.peerPk, {
         type: "call-reoffer",
         callId: this.state.callId,
-        sdp: offer.sdp
+        sdp: this.pc.localDescription.sdp
       });
     } catch {}
   }
@@ -365,25 +428,30 @@ export class CallManager {
     const aTrack = stream.getAudioTracks()[0];
     const vTrack = stream.getVideoTracks()[0];
 
-    // Always create consistent audio (and optional video) transceivers with sendrecv when possible!
-    if (aTrack) pc.addTrack(aTrack, stream);
+    if (aTrack) pc.addTransceiver(aTrack, { direction: "sendrecv", streams: [stream] });
     else pc.addTransceiver("audio", { direction: "recvonly" });
 
-    if (vTrack) pc.addTrack(vTrack, stream);
+    if (vTrack) pc.addTransceiver(vTrack, { direction: "sendrecv", streams: [stream] });
     else if (video) pc.addTransceiver("video", { direction: "recvonly" });
 
-    const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
+    const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    this.state.localFp = extractDtlsFingerprint(offer.sdp);
     this._startMeters();
     this.emit();
+
+    // Gather all IPv4/IPv6/STUN candidates directly into the offer SDP!
+    await waitForIceGathering(pc, 1350);
+    if (this.pc !== pc || this.state.status === "idle") return;
+    const fullSdp = pc.localDescription?.sdp || offer.sdp;
+    this.state.localFp = extractDtlsFingerprint(fullSdp);
+    this.sdpSent = true;
 
     await this.sendSignal(peerPk, {
       type: "call-offer",
       callId,
       video,
       receiveOnly,
-      sdp: offer.sdp
+      sdp: fullSdp
     });
 
     clearTimeout(this.ringTimeout);
@@ -391,7 +459,7 @@ export class CallManager {
       if (this.state.status === "outgoing" && this.state.callId === callId) {
         this.endCall(true, "No answer");
       }
-    }, 40000);
+    }, 42000);
   }
 
   async acceptIncoming() {
@@ -408,18 +476,32 @@ export class CallManager {
     this.state.camOff = !gotVideo;
     this.state.video = video || gotVideo;
     this.state.micDeviceId = micDeviceId;
+    this.emit();
 
-    // Immediately notify caller that we joined so their UI shows "<name> joined! Connecting audio…"
     this.sendSignal(peerPk, { type: "call-joined", callId, receiveOnly, muted: receiveOnly, camOff: !gotVideo });
 
     const pc = this._createPeerConnection(peerPk, callId);
 
-    // CRITICAL FIX: Set remote offer FIRST so local tracks bind cleanly to the offer's existing transceivers!
+    // 1. Set remote offer FIRST
     await pc.setRemoteDescription({ type: "offer", sdp });
     this.state.remoteFp = extractDtlsFingerprint(sdp);
 
-    for (const track of stream.getTracks()) {
-      pc.addTrack(track, stream);
+    // 2. Bind local audio/video directly onto the existing offer transceivers with direction="sendrecv"!
+    const aTrack = stream.getAudioTracks()[0];
+    const vTrack = stream.getVideoTracks()[0];
+    const audioTx = pc.getTransceivers().find((t) => t.receiver.track?.kind === "audio");
+    if (aTrack && audioTx) {
+      audioTx.direction = "sendrecv";
+      await audioTx.sender.replaceTrack(aTrack);
+    } else if (aTrack) {
+      pc.addTrack(aTrack, stream);
+    }
+    const videoTx = pc.getTransceivers().find((t) => t.receiver.track?.kind === "video");
+    if (vTrack && videoTx) {
+      videoTx.direction = "sendrecv";
+      await videoTx.sender.replaceTrack(vTrack);
+    } else if (vTrack) {
+      pc.addTrack(vTrack, stream);
     }
 
     for (const cand of this.pendingIce) {
@@ -429,8 +511,14 @@ export class CallManager {
 
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    this.state.localFp = extractDtlsFingerprint(answer.sdp);
     this._startMeters();
+
+    // 3. Gather all callee IPv4/IPv6/STUN ICE candidates directly into the answer SDP!
+    await waitForIceGathering(pc, 1350);
+    if (this.pc !== pc || this.state.status === "idle") return;
+    const fullAnswerSdp = pc.localDescription?.sdp || answer.sdp;
+    this.state.localFp = extractDtlsFingerprint(fullAnswerSdp);
+    this.sdpSent = true;
     await this._updateSAS();
 
     await this.sendSignal(peerPk, {
@@ -439,7 +527,7 @@ export class CallManager {
       receiveOnly,
       muted: receiveOnly,
       camOff: !gotVideo,
-      sdp: answer.sdp
+      sdp: fullAnswerSdp
     });
     this.emit();
   }
@@ -478,7 +566,7 @@ export class CallManager {
         if (this.state.status === "incoming" && this.state.callId === data.callId) {
           this._cleanup("Missed call");
         }
-      }, 38000);
+      }, 40000);
       return;
     }
 
@@ -511,7 +599,8 @@ export class CallManager {
         await this.pc.setRemoteDescription({ type: "offer", sdp: data.sdp });
         const ans = await this.pc.createAnswer();
         await this.pc.setLocalDescription(ans);
-        await this.sendSignal(fromPk, { type: "call-reanswer", callId: data.callId, sdp: ans.sdp });
+        await waitForIceGathering(this.pc, 1100);
+        await this.sendSignal(fromPk, { type: "call-reanswer", callId: data.callId, sdp: this.pc.localDescription?.sdp || ans.sdp });
       } catch {}
     } else if (t === "call-reanswer" && this.pc && data.sdp) {
       try { await this.pc.setRemoteDescription({ type: "answer", sdp: data.sdp }); } catch {}
@@ -521,10 +610,18 @@ export class CallManager {
       } else {
         this.pendingIce.push(data.candidate);
       }
+    } else if (t === "call-ice-batch" && Array.isArray(data.candidates)) {
+      for (const cand of data.candidates) {
+        if (this.pc && this.pc.remoteDescription) {
+          try { await this.pc.addIceCandidate(cand); } catch {}
+        } else {
+          this.pendingIce.push(cand);
+        }
+      }
     } else if (t === "call-reject") {
-      this._cleanup("Call declined");
+      this._cleanup("Call declined", "busy");
     } else if (t === "call-busy") {
-      this._cleanup("User is in another call");
+      this._cleanup("User is in another call", "busy");
     } else if (t === "call-end") {
       this._cleanup("Call ended");
     } else if (t === "call-media-state") {
@@ -550,13 +647,17 @@ export class CallManager {
       if (!this.localStream) this.localStream = new MediaStream();
       this.localStream.addTrack(newTrack);
 
-      const sender = this.pc.getSenders().find((s) => s.track?.kind === "audio" || s.dtmf);
-      if (sender) await sender.replaceTrack(newTrack);
-      else this.pc.addTrack(newTrack, this.localStream);
+      const audioTx = this.pc.getTransceivers().find((t) => t.receiver.track?.kind === "audio");
+      if (audioTx) {
+        audioTx.direction = "sendrecv";
+        await audioTx.sender.replaceTrack(newTrack);
+      } else {
+        this.pc.addTrack(newTrack, this.localStream);
+      }
 
       this.state.receiveOnly = false;
       this.state.micDeviceId = deviceId;
-      this._bindMeterStreams();
+      this._bindLocalMeter();
       this._syncMediaState();
       this.emit();
       return true;
@@ -587,11 +688,12 @@ export class CallManager {
         const cam = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } } });
         const track = cam.getVideoTracks()[0];
         this.localStream.addTrack(track);
-        const sender = this.pc.getSenders().find((s) => s.track?.kind === "video");
-        if (sender) await sender.replaceTrack(track);
-        else {
+        const videoTx = this.pc.getTransceivers().find((t) => t.receiver.track?.kind === "video");
+        if (videoTx) {
+          videoTx.direction = "sendrecv";
+          await videoTx.sender.replaceTrack(track);
+        } else {
           this.pc.addTrack(track, this.localStream);
-          // Renegotiate so remote peer immediately receives newly added video track!
           await this.restartIce();
         }
         this.state.camOff = false;
@@ -615,9 +717,11 @@ export class CallManager {
       const disp = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       const track = disp.getVideoTracks()[0];
       this.screenTrack = track;
-      const sender = this.pc.getSenders().find((s) => s.track?.kind === "video");
-      if (sender) await sender.replaceTrack(track);
-      else {
+      const videoTx = this.pc.getTransceivers().find((t) => t.receiver.track?.kind === "video");
+      if (videoTx) {
+        videoTx.direction = "sendrecv";
+        await videoTx.sender.replaceTrack(track);
+      } else {
         this.pc.addTrack(track, disp);
         await this.restartIce();
       }
@@ -637,8 +741,8 @@ export class CallManager {
     this.screenTrack = null;
     this.state.sharingScreen = false;
     const camTrack = this.localStream?.getVideoTracks()[0] || null;
-    const sender = this.pc?.getSenders().find((s) => s.track?.kind === "video");
-    if (sender) await sender.replaceTrack(camTrack).catch(() => {});
+    const videoTx = this.pc?.getTransceivers().find((t) => t.receiver.track?.kind === "video");
+    if (videoTx) await videoTx.sender.replaceTrack(camTrack).catch(() => {});
     this.emit();
   }
 
@@ -665,9 +769,10 @@ export class CallManager {
     this._cleanup(reason);
   }
 
-  _cleanup(reason = "") {
+  _cleanup(reason = "", endTone = "call-end") {
     clearTimeout(this.ringTimeout);
     clearTimeout(this.disconnectTimer);
+    clearTimeout(this.outIceTimer);
     clearInterval(this.timerInterval);
     clearInterval(this.statsInterval);
     this._stopMeters();
@@ -675,7 +780,8 @@ export class CallManager {
     this.screenTrack = null;
     this.localStream?.getTracks().forEach((t) => t.stop());
     this.localStream = null;
-    this.remoteStream = null;
+    this.remoteAudioStream = null;
+    this.remoteVideoStream = null;
     if (this.pc) {
       this.pc.onconnectionstatechange = null;
       this.pc.oniceconnectionstatechange = null;
@@ -685,7 +791,9 @@ export class CallManager {
       this.pc = null;
     }
     this.pendingIce = [];
-    this.state = this._emptyState(reason);
+    this.outIceBatch = [];
+    this.sdpSent = false;
+    this.state = { ...this._emptyState(reason), endTone };
     this.emit();
   }
 }

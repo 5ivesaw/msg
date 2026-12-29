@@ -4,7 +4,7 @@
 export const APP_CONFIG = {
   appName: "Msg",
   version: "3.0.0",
-  build: 3008,
+  build: 3009,
   siteUrl: "https://5ivesaw.github.io/msg",
   defaultAdminName: "5ivesaw",
 
@@ -48,6 +48,7 @@ export const APP_CONFIG = {
     { urls: "stun:stun1.l.google.com:19302" },
     { urls: "stun:stun2.l.google.com:19302" },
     { urls: "stun:stun.cloudflare.com:3478" },
+    { urls: "stun:stun.getbaton.io:3478" },
     { urls: "stun:stun.relay.metered.ca:80" }
   ],
 

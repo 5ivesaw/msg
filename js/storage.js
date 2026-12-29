@@ -1,6 +1,6 @@
 // Local session persistence, portable accounts, friends, saved messages, themes, and image compression
 
-import { generateKeypair, randomId } from "./crypto.js?v=3008";
+import { generateKeypair, randomId } from "./crypto.js?v=3009";
 
 const KEYS = {
   guest: "5msg_guest_v2",
@@ -28,6 +28,7 @@ function writeUiCookie(prefs) {
       theme: prefs.theme || "obsidian",
       density: prefs.density || "bubbles",
       sound: prefs.sound || "chime",
+      soundPack: prefs.soundPack || "auto",
       privacyBlur: !!prefs.privacyBlur,
       stealthTitle: !!prefs.stealthTitle,
       enterToSend: prefs.enterToSend !== false,
@@ -131,7 +132,10 @@ export function loadGuestSession() {
           accountType: "anon", // "anon" | "account"
           accountUsername: "",
           bio: "",
+          bannerColor: "",
+          bannerData: "",
           friends: {},         // pk -> { pk, name, addedAt }
+          groups: {},          // groupId -> { id, name, key, createdBy, members, createdAt }
           savedMessages: [],   // [{ id, threadKey, author, text, ts, savedAt }]
           dmPeers: [],         // [pk, ...]
           ...parsed
@@ -154,6 +158,9 @@ export function loadGuestSession() {
     accountUsername: "",
     name: "",
     bio: "",
+    bannerColor: "",
+    bannerData: "",
+    groups: {},
     defaultAlias: randomGuestAlias(),
     avatarType: "monogram",
     avatarColor: color,
@@ -244,6 +251,7 @@ export function loadPrefs() {
     theme: "obsidian",
     density: "bubbles",   // "bubbles" | "compact"
     sound: "chime",
+    soundPack: "auto",    // "auto" | "studio" | "element" | "christmas" | "minimal"
     notifyDiscord: true,
     enterToSend: true,
     silentDefault: false, // LINE Labs: default to silent messages
@@ -256,12 +264,15 @@ export function loadPrefs() {
     prefsUpdatedAt: 0,
     adminName: "5ivesaw",
     adminBio: "Owner · Direct E2EE",
+    adminBannerColor: "",
+    adminBannerData: "",
     adminAvatarType: "monogram",
     adminAvatarColor: "#6d8dff",
     adminAvatarEmoji: "",
     adminAvatarUrl: "",
     adminAvatarData: "",
-    adminFriends: {}
+    adminFriends: {},
+    adminGroups: {}
   };
   let lsParsed = null;
   try {
@@ -349,19 +360,42 @@ export function loadMessageCache() {
 
 export function saveMessageCache(obj) {
   try {
-    // Strip heavy inline base64 blobs from local cache (encrypted Blossom URLs stay cached cleanly!)
+    // Smart storage-friendly compaction: strip heavy inline base64 blobs & redundant fields!
     const light = {};
     for (const [k, list] of Object.entries(obj || {})) {
-      light[k] = list.map((m) => {
-        if (m.media?.inlineData && m.media.inlineData.length > 24000) {
-          return { ...m, media: { ...m.media, inlineData: undefined } };
+      light[k] = list.slice(-90).map((m) => {
+        const slim = {
+          id: m.id, threadKey: m.threadKey, fromPk: m.fromPk,
+          isAdmin: m.isAdmin || undefined, senderName: m.senderName,
+          text: m.text || "", ts: m.ts, seq: m.seq,
+          unsent: m.unsent || undefined, unsentBy: m.unsentBy || undefined,
+          silent: m.silent || undefined, editedAt: m.editedAt || undefined,
+          replyTo: m.replyTo || undefined, gif: m.gif || undefined,
+          sticker: m.sticker || undefined, game: m.game || undefined,
+          status: m.status === "failed" ? "failed" : "delivered"
+        };
+        if (m.media) {
+          slim.media = (m.media.inlineData && m.media.inlineData.length > 10000)
+            ? { ...m.media, inlineData: undefined }
+            : m.media;
         }
-        return m;
+        return slim;
       });
     }
     const str = JSON.stringify(light);
-    if (str.length < 1_500_000) localStorage.setItem(KEYS.cache, str);
+    if (str.length < 1_200_000) localStorage.setItem(KEYS.cache, str);
   } catch {}
+}
+
+export function getLocalStorageUsageKb() {
+  try {
+    let bytes = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("5msg_")) bytes += (k.length + (localStorage.getItem(k) || "").length) * 2;
+    }
+    return Math.round(bytes / 1024);
+  } catch { return 0; }
 }
 
 export function loadOrderSeqMap() {

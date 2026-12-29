@@ -29,7 +29,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111520'/%3E%3Cpath d='M16 6l2.3 7L25 15.3l-6.7 2.3L16 24.5l-2.3-6.9L7 15.3l6.7-2.3z' fill='%236d8dff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css?v=3008" />
+  <link rel="stylesheet" href="styles.css?v=3009" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -99,13 +99,16 @@
                 <span id="chats-section-title">Conversations</span>
                 <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
               </button>
-              <button id="btn-thread-filter" class="icon-btn tiny" type="button" title="Filter chats">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-                  <line x1="4" y1="7" x2="20" y2="7"></line>
-                  <line x1="7" y1="12" x2="17" y2="12"></line>
-                  <line x1="10" y1="17" x2="14" y2="17"></line>
-                </svg>
-              </button>
+              <div style="display:flex;align-items:center;gap:3px">
+                <button id="btn-new-group" class="icon-btn tiny" type="button" title="Create E2EE Group Chat" data-icon="users" data-icon-size="14"></button>
+                <button id="btn-thread-filter" class="icon-btn tiny" type="button" title="Filter chats">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                    <line x1="4" y1="7" x2="20" y2="7"></line>
+                    <line x1="7" y1="12" x2="17" y2="12"></line>
+                    <line x1="10" y1="17" x2="14" y2="17"></line>
+                  </svg>
+                </button>
+              </div>
             </div>
             <div id="filter-chips" class="filter-chips" hidden>
               <button class="fchip active" data-filter="all" type="button">All</button>
@@ -283,20 +286,13 @@
             </div>
           </div>
 
-          <!-- Messages Stream (Smooth collapsible typing bubble lives inside scroll flow!) -->
+          <!-- Messages Stream -->
           <div id="message-scroll" class="message-scroll">
             <div id="message-stream" class="message-stream"></div>
-            <div id="typing-bubble-slot" class="typing-collapse" aria-live="polite">
-              <div class="typing-collapse-inner">
-                <div class="typing-bubble-row">
-                  <div class="typing-bubble">
-                    <div class="typing-dots"><span></span><span></span><span></span></div>
-                    <span id="typing-label" class="typing-bubble-name"></span>
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
+
+          <!-- WhatsApp-Style No-Chat-Selected Landing View (Default on Reload!) -->
+          <div id="chat-unselected-view" class="chat-unselected-view" hidden></div>
 
           <!-- Per-Chat Permanent Shared Photo Albums View -->
           <div id="albums-view" class="sub-view" hidden></div>
@@ -307,8 +303,22 @@
           <!-- Per-Chat Real-Time Multiplayer Collaborative Code Workspace (PC & Mobile!) -->
           <div id="code-view" class="sub-view code-sub-view" hidden></div>
 
-          <!-- Composer Dock (Scroll-to-bottom & pickers anchor dynamically to its top!) -->
+          <!-- Composer Dock (Scroll-to-bottom, floating typing indicator & pickers anchor cleanly above!) -->
           <div class="composer-dock" id="composer-dock">
+            <!-- Floating Typing / Voice Recording Indicator (NEVER cut in half when scrolling up!) -->
+            <div id="typing-bubble-slot" class="floating-typing-slot" aria-live="polite">
+              <div class="typing-bubble">
+                <span id="typing-rec-ic" class="typing-rec-ic" hidden></span>
+                <div id="typing-dots" class="typing-dots"><span></span><span></span><span></span></div>
+                <span id="typing-label" class="typing-bubble-name"></span>
+              </div>
+            </div>
+
+            <!-- GIF Hover Full-Size Pop-Out Preview (Discord / GIPHY style!) -->
+            <div id="gif-hover-preview" class="gif-hover-preview" hidden>
+              <img id="gif-hover-img" src="" alt="" />
+              <div id="gif-hover-cap" class="gif-hover-cap"></div>
+            </div>
             <!-- Dynamically positioned Scroll-to-Bottom Button (never overlaps composer or reply bars!) -->
             <button id="btn-scroll-bottom" class="scroll-bottom-btn" type="button" hidden aria-label="Scroll to latest">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -412,6 +422,7 @@
                   <span id="media-preview-name" class="reply-preview-author"></span>
                   <span id="media-preview-meta" class="reply-preview-text"></span>
                 </div>
+                <button id="btn-edit-media" class="btn btn-secondary sm" type="button" hidden>Edit</button>
                 <button id="btn-clear-media" class="icon-btn tiny" type="button" aria-label="Remove attachment">×</button>
               </div>
             </div>
@@ -600,6 +611,9 @@
             <button class="hub-opt" data-sound="chime" type="button"><span>Chime</span><span class="opt-check"></span></button>
             <button class="hub-opt" data-sound="loud" type="button"><span>Loud</span><span class="opt-check"></span></button>
           </div>
+          <div style="padding:6px 4px 2px">
+            <select id="hub-sound-pack" class="hub-pack-select" aria-label="Sound Pack &amp; Seasonal Audio"></select>
+          </div>
 
           <div class="hub-right-divider"></div>
           <div class="hub-sublabel">Chat Layout</div>
@@ -673,10 +687,17 @@
     </div>
   </div>
 
-  <!-- Lightbox with On-Demand Private Photo OCR & Instant Translate -->
+  <!-- Lightbox with Smooth Scroll-Wheel Zoom/Pan + Private Photo OCR & Translate -->
   <div id="lightbox" class="lightbox" hidden>
     <div class="lb-topbar">
       <div class="lb-tools" id="lb-image-tools" hidden>
+        <div class="lb-zoom-group">
+          <button id="btn-lb-zout" class="lb-tool-btn" type="button" title="Zoom out (-)">−</button>
+          <span id="lb-zoom-val" class="lb-zoom-val">100%</span>
+          <button id="btn-lb-zin" class="lb-tool-btn" type="button" title="Zoom in (+)">+</button>
+          <button id="btn-lb-rot" class="lb-tool-btn" type="button" title="Rotate 90°">↻</button>
+          <button id="btn-lb-zreset" class="lb-tool-btn" type="button" title="Reset zoom">Reset</button>
+        </div>
         <button id="btn-lb-ocr" class="lb-tool-btn" type="button" title="Scan &amp; extract text from this photo (private on-device OCR)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
           <span>Scan Text</span>
@@ -709,6 +730,6 @@
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="js/app.js?v=3008"></script>
+  <script type="module" src="js/app.js?v=3009"></script>
 </body>
 </html>
