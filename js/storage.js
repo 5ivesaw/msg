@@ -1,6 +1,6 @@
 // Local session persistence, portable accounts, friends, saved messages, themes, and image compression
 
-import { generateKeypair, randomId } from "./crypto.js?v=3006";
+import { generateKeypair, randomId } from "./crypto.js?v=3007";
 
 const KEYS = {
   guest: "5msg_guest_v2",
@@ -55,14 +55,15 @@ export function saveCustomStickers(list) {
 }
 
 export const THEMES = [
-  { id: "obsidian", name: "Obsidian Mist", sub: "Default · Slate glass", swatch: "#6d8dff" },
-  { id: "claude", name: "Claude Warm", sub: "Charcoal & terracotta", swatch: "#d97757" },
-  { id: "sketch", name: "Sketch Ink", sub: "Minimal · Hand-drawn dark", swatch: "#e2e8f0" },
-  { id: "paper", name: "Paper Sketch", sub: "Minimal · Hand-drawn light", swatch: "#18181b" },
-  { id: "emerald", name: "Emerald Noir", sub: "Deep pine & mint", swatch: "#10b981" },
-  { id: "amethyst", name: "Amethyst Dusk", sub: "Midnight violet glow", swatch: "#9b8afb" },
-  { id: "pitch", name: "Pure Pitch", sub: "OLED monochrome", swatch: "#e5e7eb" },
-  { id: "daylight", name: "Daylight Frost", sub: "Clean light slate", swatch: "#3b82f6" }
+  { id: "obsidian", name: "Tokyo Night", sub: "Official folke/tokyonight", swatch: "#7aa2f7" },
+  { id: "claude", name: "Claude Warm", sub: "Charcoal & terracotta", swatch: "#da7756" },
+  { id: "catppuccin", name: "Catppuccin Mocha", sub: "Official catppuccin/palette", swatch: "#89b4fa" },
+  { id: "nord", name: "Nord", sub: "Official nordtheme/nord", swatch: "#88c0d0" },
+  { id: "gruvbox", name: "Gruvbox Dark", sub: "Official morhetz/gruvbox", swatch: "#fe8019" },
+  { id: "sketch", name: "Sketch Ink", sub: "Minimal · Oreo Doodle icons", swatch: "#e5e7eb" },
+  { id: "paper", name: "Paper Sketch", sub: "Warm paper · Doodle icons", swatch: "#27272a" },
+  { id: "pitch", name: "OLED Pitch", sub: "True #000000 black", swatch: "#f4f4f6" },
+  { id: "daylight", name: "Catppuccin Latte", sub: "Soft eye-friendly light", swatch: "#1e66f5" }
 ];
 
 export const AVATAR_COLORS = [

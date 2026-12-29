@@ -1,7 +1,7 @@
 // Real-Time E2EE Multiplayer Collaborative Code Workspace + Live Sandboxed Preview + Git-Style Snapshots
 // Works seamlessly on both PC and Mobile with zero heavy dependencies!
 
-import { escapeHtml } from "./markdown.js?v=3006";
+import { escapeHtml } from "./markdown.js?v=3007";
 
 export const DEFAULT_PROJECT_FILES = [
   {

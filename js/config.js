@@ -4,7 +4,7 @@
 export const APP_CONFIG = {
   appName: "Msg",
   version: "3.0.0",
-  build: 3006,
+  build: 3007,
   siteUrl: "https://5ivesaw.github.io/msg",
   defaultAdminName: "5ivesaw",
 
@@ -42,11 +42,13 @@ export const APP_CONFIG = {
     "https://nostr.download/upload"
   ],
 
-  // WebRTC STUN servers for P2P encrypted voice & video calls (zero signup)
+  // WebRTC STUN servers for P2P encrypted voice & video calls (zero signup, IPv4 + IPv6)
   iceServers: [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
-    { urls: "stun:stun.cloudflare.com:3478" }
+    { urls: "stun:stun2.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" },
+    { urls: "stun:stun.relay.metered.ca:80" }
   ],
 
   // Protocol namespaces

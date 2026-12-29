@@ -1,4 +1,4 @@
-import { APP_CONFIG } from "./config.js?v=3006";
+import { APP_CONFIG } from "./config.js?v=3007";
 import {
   accountKeypairFromCredentials,
   createSignedEvent,
@@ -7,10 +7,10 @@ import {
   randomId,
   unlockAdminVault,
   verifyEventId
-} from "./crypto.js?v=3006";
-import { RelayPool } from "./relay.js?v=3006";
-import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3006";
-import { CallManager } from "./call.js?v=3006";
+} from "./crypto.js?v=3007";
+import { RelayPool } from "./relay.js?v=3007";
+import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3007";
+import { CallManager } from "./call.js?v=3007";
 import {
   EMOJI_CATEGORIES,
   EMOJI_DATA,
@@ -18,9 +18,9 @@ import {
   detectShortcodeAtCursor,
   replaceCompletedShortcodes,
   searchEmojis
-} from "./emoji.js?v=3006";
-import { ICONS } from "./icons.js?v=3006";
-import { escapeHtml, renderMarkdown } from "./markdown.js?v=3006";
+} from "./emoji.js?v=3007";
+import { ICONS, refreshDomIcons } from "./icons.js?v=3007";
+import { escapeHtml, renderMarkdown } from "./markdown.js?v=3007";
 import {
   VoiceRecorder,
   classifyFile,
@@ -31,8 +31,8 @@ import {
   getCachedOEmbed,
   prepareEncryptedMedia,
   resolveMediaObjectUrl
-} from "./media.js?v=3006";
-import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3006";
+} from "./media.js?v=3007";
+import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3007";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
@@ -58,7 +58,7 @@ import {
   saveThreadMeta,
   serializeAvatarForNetwork,
   wipeGuestSession
-} from "./storage.js?v=3006";
+} from "./storage.js?v=3007";
 import {
   GIF_CATEGORIES,
   STICKER_CATEGORIES,
@@ -69,7 +69,7 @@ import {
   renderStickerImgHtml,
   renderStickerPayloadHtml,
   suggestStickersForText
-} from "./stickers.js?v=3006";
+} from "./stickers.js?v=3007";
 import {
   MOBILE_CODE_KEYS,
   buildExportBundleHtml,
@@ -77,10 +77,10 @@ import {
   computeLineNumbers,
   createStarterProject,
   renderCodePadShell
-} from "./codepad.js?v=3006";
-import { renderQrSvg } from "./qr.js?v=3006";
-import { generateLadder, initLadderCard, renderLadderCardHtml } from "./ladder.js?v=3006";
-import { TRANSLATE_LANGS, recognizeImageText, translateText } from "./ocr.js?v=3006";
+} from "./codepad.js?v=3007";
+import { renderQrSvg } from "./qr.js?v=3007";
+import { REAL_GAMES, createLichessMatch, isSafeGameUrl, renderGameInviteHtml } from "./games.js?v=3007";
+import { TRANSLATE_LANGS, recognizeImageText, translateText } from "./ocr.js?v=3007";
 
 const $ = (id) => document.getElementById(id);
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "🔥", "👀", "🫡"];
@@ -189,7 +189,8 @@ const voiceRec = new VoiceRecorder();
 const callMgr = new CallManager({
   sendSignal: (peerPk, payload) => sendDirectEphemeral(peerPk, payload),
   getIdentity: () => activeIdentity(),
-  onStateChange: (cs) => handleCallStateChange(cs)
+  onStateChange: (cs) => handleCallStateChange(cs),
+  onLevels: (lv) => handleCallLevels(lv)
 });
 
 // ===================== Monotonic WhatsApp-Style Message Ordering =====================
@@ -789,7 +790,7 @@ function describeMessagePreview(m) {
     if (m.sticker.mode === "collage") return "[Sticker Collage]";
     return m.sticker.title ? `[Sticker: ${m.sticker.title}]` : "[Sticker]";
   }
-  if (m.ladder) return `[Ladder: ${m.ladder.title || "Shuffle"}]`;
+  if (m.game) return `[Game: ${m.game.name || "Invite"}]`;
   if (m.media) return `[${m.media.kind || "media"}]`;
   return "";
 }
@@ -967,7 +968,7 @@ async function handleIncomingEvent(ev) {
       existing.media = null;
       existing.gif = null;
       existing.sticker = null;
-      existing.ladder = null;
+      existing.game = null;
       invalidateThreadSort(key);
       if (state.mode === "guest") persistLocalCache();
       scheduleUiSync({ sidebar: true, unread: true });
@@ -1029,7 +1030,7 @@ async function handleIncomingEvent(ev) {
       media,
       gif: data.gif || null,
       sticker: data.sticker || null,
-      ladder: data.ladder || null,
+      game: data.game || null,
       silent: !!data.silent,
       unsent: false,
       replyTo: data.replyTo || null,
@@ -1194,16 +1195,16 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
 
   const text = replaceCompletedShortcodes((rawText ?? $("composer-input").value).trim());
 
-  // Slash command: /ladder opens Amidakuji Ladder Shuffle directly!
-  if (!overrideMedia && !opts.gif && !opts.sticker && !opts.ladder && /^\/ladder\b/i.test(text)) {
+  // Slash command: /games opens real multiplayer games & Lichess match launcher!
+  if (!overrideMedia && !opts.gif && !opts.sticker && !opts.game && /^\/(games?|chess|play)\b/i.test(text)) {
     $("composer-input").value = "";
     autoResizeComposer(true);
     updateSendButton();
-    openLadderBuilderModal();
+    openGamesModal();
     return;
   }
 
-  if (state.editingMsg && !overrideMedia && !opts.gif && !opts.sticker && !opts.ladder) {
+  if (state.editingMsg && !overrideMedia && !opts.gif && !opts.sticker && !opts.game) {
     const edit = state.editingMsg;
     if (!text) { cancelEdit(); return; }
     await commitEditMessage(edit.threadKey, edit.id, text);
@@ -1211,7 +1212,7 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
   }
 
   const pendingFile = state.pendingFile;
-  if (!text && !pendingFile && !overrideMedia && !opts.gif && !opts.sticker && !opts.ladder) return;
+  if (!text && !pendingFile && !overrideMedia && !opts.gif && !opts.sticker && !opts.game) return;
   if (state.uploadingMedia) return;
 
   if (!state.activeThreadKey) {
@@ -1229,7 +1230,7 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
 
   let threadTitle = getThreadTitle(key);
   if (!isKeep && state.mode === "guest" && peerPk === APP_CONFIG.adminPubkey && threadTitle.startsWith("Direct with ")) {
-    const auto = (text || pendingFile?.name || (opts.ladder ? opts.ladder.title : (opts.gif ? (opts.gif.title || "GIF") : (opts.sticker ? (opts.sticker.title || "Sticker") : "Media")))).replace(/\s+/g, " ").trim().slice(0, 42);
+    const auto = (text || pendingFile?.name || (opts.game ? opts.game.name : (opts.gif ? (opts.gif.title || "GIF") : (opts.sticker ? (opts.sticker.title || "Sticker") : "Media")))).replace(/\s+/g, " ").trim().slice(0, 42);
     threadTitle = auto;
     const localT = state.guest.threads.find((t) => t.id === threadId);
     if (localT) { localT.title = auto; saveGuestSession(state.guest); }
@@ -1240,7 +1241,7 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
   const replyTo = state.replyTarget ? { ...state.replyTarget } : null;
 
   let preparedMedia = overrideMedia;
-  if (pendingFile && !preparedMedia && !opts.gif && !opts.sticker && !opts.ladder) {
+  if (pendingFile && !preparedMedia && !opts.gif && !opts.sticker && !opts.game) {
     state.uploadingMedia = true;
     $("btn-send").disabled = true;
     toast(`Encrypting ${pendingFile.kind}…`, 1800);
@@ -1260,13 +1261,13 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
 
   // Clear composer & thread draft immediately (optimistic UI — 0ms latency!)
   if (rawText === undefined || rawText === null) $("composer-input").value = "";
-  else if (!opts.gif && !opts.sticker && !opts.ladder) $("composer-input").value = "";
+  else if (!opts.gif && !opts.sticker && !opts.game) $("composer-input").value = "";
   state.drafts.delete(key);
   state.unreadDividerBeforeId = null;
   $("message-stream").querySelector(".unread-divider")?.remove();
   autoResizeComposer(true);
   state.replyTarget = null;
-  if (!opts.gif && !opts.sticker && !opts.ladder) clearPendingFile();
+  if (!opts.gif && !opts.sticker && !opts.game) clearPendingFile();
   renderStaging();
   updateSendButton();
 
@@ -1286,7 +1287,7 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
     media: preparedMedia,
     gif: opts.gif || null,
     sticker: opts.sticker || null,
-    ladder: opts.ladder || null,
+    game: opts.game || null,
     silent: isSilent,
     unsent: false,
     replyTo,
@@ -1316,7 +1317,7 @@ async function sendMessage(rawText, overrideMedia = null, opts = {}) {
   const payload = {
     v: 2, vBuild: APP_CONFIG.build, type: "msg", id: msgId, threadId, threadTitle,
     senderName: id.name, senderBio: id.bio || "",
-    text, media: preparedMedia, gif: opts.gif || null, sticker: opts.sticker || null, ladder: opts.ladder || null,
+    text, media: preparedMedia, gif: opts.gif || null, sticker: opts.sticker || null, game: opts.game || null,
     silent: isSilent, replyTo,
     meta: cachedMeta,
     ts
@@ -1498,7 +1499,7 @@ async function restoreUnsentMessage(snapshot) {
     const ct = await encryptPayload(id.sk, peerPk, {
       v: 2, vBuild: APP_CONFIG.build, type: "msg", id: restored.id, threadId, threadTitle: getThreadTitle(key),
       senderName: id.name, text: restored.text, media: restored.media || null,
-      gif: restored.gif || null, sticker: restored.sticker || null, ladder: restored.ladder || null,
+      gif: restored.gif || null, sticker: restored.sticker || null, game: restored.game || null,
       replyTo: restored.replyTo || null, ts: restored.ts, editedAt: restored.editedAt || null
     });
     const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
@@ -1560,7 +1561,7 @@ async function unsendMessage(msgId, { offerUndo = true, silentToast = false } = 
   existing.media = null;
   existing.gif = null;
   existing.sticker = null;
-  existing.ladder = null;
+  existing.game = null;
   invalidateThreadSort(key);
   if (state.mode === "guest") persistLocalCache();
   scheduleUiSync({ sidebar: true });
@@ -1682,7 +1683,7 @@ async function saveToKeepMemo(msg) {
   const savedObj = {
     id: msgId, threadKey: keepKey, fromPk: id.pk, isAdmin: state.mode === "admin",
     senderName: id.name, text, media: msg.media ? { ...msg.media } : null,
-    gif: msg.gif || null, sticker: msg.sticker || null, ladder: null, silent: true, unsent: false,
+    gif: msg.gif || null, sticker: msg.sticker || null, game: msg.game || null, silent: true, unsent: false,
     replyTo: null, ts, seq, status: "delivered"
   };
   map.set(msgId, savedObj);
@@ -1900,7 +1901,7 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
     ? `<div class="gif-msg-card" data-lightbox-src="${escapeHtml(m.gif.url)}" data-lightbox-type="image"><img src="${escapeHtml(m.gif.url)}" alt="${escapeHtml(m.gif.title || "GIF")}" loading="lazy" decoding="async" /><span class="gif-msg-badge">GIF</span></div>`
     : "";
   const stickerHtml = m.sticker ? renderStickerPayloadHtml(m.sticker, state.customStickers) : "";
-  const ladderHtml = m.ladder ? renderLadderCardHtml(m.ladder, m.id) : "";
+  const gameHtml = m.game ? renderGameInviteHtml(m.game) : "";
 
   let mediaHtml = "";
   let needsMediaDecrypt = false;
@@ -1914,7 +1915,7 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
   }
 
   let embedHtml = "";
-  const embeds = (!m.gif && !m.sticker && !m.ladder) ? extractEmbeds(m.text) : [];
+  const embeds = (!m.gif && !m.sticker && !m.game) ? extractEmbeds(m.text) : [];
   const ytMetaToFetch = [];
   for (const em of embeds) {
     if (em.type === "youtube") {
@@ -1940,13 +1941,13 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
     }
   }
 
-  const emoInfo = !m.media && !m.gif && !m.sticker && !m.ladder && embeds.length === 0 ? analyzeEmojiOnly(m.text) : { count: 0, tier: null };
+  const emoInfo = !m.media && !m.gif && !m.sticker && !m.game && embeds.length === 0 ? analyzeEmojiOnly(m.text) : { count: 0, tier: null };
   const hasYtEmbed = embeds.some((em) => em.type === "youtube");
   const hasMediaEmbed = !hasYtEmbed && embeds.length > 0;
   const bubbleClasses = ["msg-bubble"];
   if (m.sticker) bubbleClasses.push("is-sticker");
   else if (m.gif) bubbleClasses.push("is-gif");
-  else if (m.ladder) bubbleClasses.push("has-ladder");
+  else if (m.game) bubbleClasses.push("has-game");
   else if (emoInfo.tier) bubbleClasses.push(`emoji-${emoInfo.tier}`);
   if (hasYtEmbed) bubbleClasses.push("has-embed");
   else if (hasMediaEmbed) bubbleClasses.push("has-media-embed");
@@ -1954,7 +1955,7 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
   const inlineMeta = `<span class="msg-inline-meta">${buildInlineMetaHtml(m, isOut, readCount)}</span>`;
   const reactHtml = buildReactionsHtml(m.id);
   const isHit = state.inchatOpen && state.inchatMatches[state.inchatIdx] === m.id;
-  const hasBlockContent = !!(mediaHtml || embedHtml || gifHtml || stickerHtml || ladderHtml);
+  const hasBlockContent = !!(mediaHtml || embedHtml || gifHtml || stickerHtml || gameHtml);
 
   const el = document.createElement("article");
   el.className = `msg-row ${isOut ? "outgoing" : "incoming"}${isGrouped ? " grouped" : ""}${hasNext ? " has-next" : ""}${animate ? " is-entering" : ""}${isHit ? " search-hit" : ""}${isSelected ? " bulk-selected" : ""}`;
@@ -1972,7 +1973,7 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
         ${bodyHtml || !hasBlockContent ? `<div class="msg-body-wrap">${bodyHtml}${!hasBlockContent ? inlineMeta : ""}</div>` : ""}
         ${gifHtml}
         ${stickerHtml}
-        ${ladderHtml}
+        ${gameHtml}
         ${mediaHtml}
         ${embedHtml}
         ${hasBlockContent ? `<div style="display:flex;justify-content:flex-end;margin-top:4px">${inlineMeta}</div>` : ""}
@@ -1987,11 +1988,6 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
 
   if (animate) {
     el.addEventListener("animationend", () => el.classList.remove("is-entering"), { once: true });
-  }
-
-  if (m.ladder) {
-    const card = el.querySelector(".ladder-card");
-    if (card) initLadderCard(card, m.ladder);
   }
 
   // Keep scroll gently pinned when async images or YouTube thumbnails finish sizing
@@ -2156,7 +2152,7 @@ function patchMessageNode(m) {
   }
 
   const bubble = el.querySelector(".msg-bubble");
-  if (bubble && !m.sticker && !m.ladder) {
+  if (bubble && !m.sticker && !m.gif && !m.game) {
     bubble.classList.remove("emoji-jumbo", "emoji-large", "emoji-medium");
     const embeds = extractEmbeds(m.text);
     const emoInfo = !m.media && embeds.length === 0 ? analyzeEmojiOnly(m.text) : { tier: null };
@@ -2298,9 +2294,12 @@ function renderEmptyState() {
 
 function setTheme(themeId) {
   if (!THEMES.some((t) => t.id === themeId)) return;
+  const prevSketch = state.prefs.theme === "sketch" || state.prefs.theme === "paper";
+  const nextSketch = themeId === "sketch" || themeId === "paper";
   state.prefs.theme = themeId; savePrefs(state.prefs);
   scheduleVaultSync();
   applyPrefsToDom(); renderFooter();
+  if (prevSketch !== nextSketch) rebuildMessageStream(false);
   if (state.hubOpen && state.hubTab === "themes") renderHubItems();
 }
 
@@ -2315,6 +2314,7 @@ function applyPrefsToDom() {
   document.documentElement.classList.toggle("privacy-blur", !!state.prefs.privacyBlur);
   document.documentElement.classList.toggle("minimal-mode", !!state.prefs.minimalMode);
   $("app").classList.toggle("sidebar-collapsed", !!state.prefs.sidebarCollapsed);
+  refreshDomIcons();
   updateDocumentTitle();
 }
 
@@ -3553,7 +3553,49 @@ function closeShortcodePopup() {
   $("shortcode-popup").hidden = true;
 }
 
-// ===================== Call UI, Inspector, Hub & Modals =====================
+// ===================== Call UI (Discord-Style 2-Tile Live Stage + Audio Unlock + Mic Picker) =====================
+
+let lastBoundRemoteRev = -1;
+let callMicsPopulatedForId = null;
+
+function handleCallLevels({ localLevel, remoteLevel, localSpeaking, remoteSpeaking }) {
+  const lt = $("call-tile-local"), rt = $("call-tile-remote");
+  const lm = $("call-local-meter"), rm = $("call-remote-meter");
+  if (lt) lt.classList.toggle("speaking", !!localSpeaking);
+  if (rt) rt.classList.toggle("speaking", !!remoteSpeaking);
+  if (lm) lm.style.width = `${Math.min(100, Math.round((localLevel || 0) * 100))}%`;
+  if (rm) rm.style.width = `${Math.min(100, Math.round((remoteLevel || 0) * 100))}%`;
+}
+
+async function populateCallMicList(callId, activeDeviceId) {
+  const sel = $("call-mic-select");
+  if (!sel || !navigator.mediaDevices?.enumerateDevices) return;
+  if (callMicsPopulatedForId === callId) {
+    if (activeDeviceId) sel.value = activeDeviceId;
+    return;
+  }
+  callMicsPopulatedForId = callId;
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audioinput");
+    if (devs.length <= 1) { sel.hidden = true; return; }
+    sel.innerHTML = devs.map((d, i) => `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || `Microphone ${i + 1}`)}</option>`).join("");
+    if (activeDeviceId) sel.value = activeDeviceId;
+    sel.hidden = false;
+  } catch {
+    sel.hidden = true;
+  }
+}
+
+function attemptPlayRemoteAudio(audioEl) {
+  if (!audioEl || !audioEl.srcObject) return;
+  audioEl.muted = false;
+  audioEl.volume = 1;
+  const p = audioEl.play();
+  if (p && typeof p.then === "function") {
+    p.then(() => { $("call-audio-unlock").hidden = true; })
+      .catch(() => { $("call-audio-unlock").hidden = false; });
+  }
+}
 
 function handleCallStateChange(cs) {
   const prevStatus = state.callState.status;
@@ -3562,6 +3604,8 @@ function handleCallStateChange(cs) {
   else if (cs.status !== "incoming") stopRingtone();
   if (cs.status === "connected" && prevStatus !== "connected") playTone("call-connect", state.prefs.sound);
   if (cs.status === "idle" && prevStatus !== "idle") {
+    lastBoundRemoteRev = -1;
+    callMicsPopulatedForId = null;
     playTone("call-end", state.prefs.sound);
     if (cs.lastReason) toast(cs.lastReason);
     tryAutoApplyPendingUpdate();
@@ -3576,30 +3620,45 @@ function renderCallUI() {
 
   if (cs.status === "idle") {
     overlay.hidden = true; miniBar.hidden = true;
+    $("call-audio-unlock").hidden = true;
+    $("call-mic-select").hidden = true;
     $("call-remote-video").srcObject = null;
     $("call-remote-audio").srcObject = null;
     $("call-local-video").srcObject = null;
+    handleCallLevels({ localLevel: 0, remoteLevel: 0, localSpeaking: false, remoteSpeaking: false });
     return;
   }
 
-  const av = getAvatarForPubkey(cs.peerPk);
+  const id = activeIdentity();
+  const myAv = getEffectiveAvatar(id.profileObj);
+  const peerAv = getAvatarForPubkey(cs.peerPk);
+  const peerName = cs.peerName || peerDisplayName(cs.peerPk);
+
   const statusLabel =
     cs.status === "incoming" ? `Incoming ${cs.video ? "video" : "voice"} call…` :
-    cs.status === "outgoing" ? `Calling ${cs.peerName}…` :
-    cs.status === "connecting" ? "Securing P2P DTLS-SRTP…" :
-    `${cs.receiveOnly ? "Listen-only · " : ""}${formatDuration(cs.durationSec)}`;
+    cs.status === "outgoing" ? (cs.peerJoined ? `${peerName} joined — connecting audio…` : `Ringing ${peerName}…`) :
+    cs.status === "connecting" ? (cs.peerJoined ? `${peerName} joined — securing P2P audio…` : "Connecting P2P audio…") :
+    `Connected · ${formatDuration(cs.durationSec)}`;
 
   const rVid = $("call-remote-video"), rAud = $("call-remote-audio"), lVid = $("call-local-video");
-  if (cs.remoteStream && rVid.srcObject !== cs.remoteStream) rVid.srcObject = cs.remoteStream;
-  if (cs.remoteStream && rAud.srcObject !== cs.remoteStream) rAud.srcObject = cs.remoteStream;
-  if (cs.localStream && lVid.srcObject !== cs.localStream) lVid.srcObject = cs.localStream;
+  rVid.muted = true; // ALWAYS mute <video> so <audio> exclusively plays remote voice cleanly!
+  if (cs.remoteStream && (rAud.srcObject !== cs.remoteStream || lastBoundRemoteRev !== cs.remoteTrackRev)) {
+    lastBoundRemoteRev = cs.remoteTrackRev;
+    rVid.srcObject = cs.remoteStream;
+    rAud.srcObject = cs.remoteStream;
+    attemptPlayRemoteAudio(rAud);
+  }
+  if (cs.localStream && lVid.srcObject !== cs.localStream) {
+    lVid.srcObject = cs.localStream;
+    lVid.play().catch(() => {});
+  }
 
   const hasRemoteVideo = cs.remoteStream?.getVideoTracks().some((t) => t.readyState === "live" && t.enabled) && !cs.peerCamOff;
   const hasLocalVideo = cs.localStream?.getVideoTracks().some((t) => t.readyState === "live" && t.enabled) || cs.sharingScreen;
 
   if (cs.minimized && cs.status !== "incoming") {
     overlay.hidden = true; miniBar.hidden = false;
-    $("call-mini-label").textContent = `${cs.peerName} · ${statusLabel}`;
+    $("call-mini-label").textContent = `${peerName} · ${statusLabel}`;
     $("call-mini-sas").hidden = !cs.sas;
     $("call-mini-sas").innerHTML = cs.sas ? `${ICONS.shieldCheck(12)}<span>${cs.sas}</span>` : "";
     $("call-mini-mute").innerHTML = cs.muted ? ICONS.micOff(14) : ICONS.mic(14);
@@ -3608,19 +3667,44 @@ function renderCallUI() {
   }
 
   miniBar.hidden = true; overlay.hidden = false;
-  $("call-peer-avatar-host").innerHTML = renderAvatarHtml(av, "sm");
-  $("call-peer-name").textContent = cs.peerName || peerDisplayName(cs.peerPk);
+  $("call-peer-avatar-host").innerHTML = renderAvatarHtml(peerAv, "sm");
+  $("call-peer-name").textContent = peerName;
   $("call-status-line").textContent = statusLabel;
   $("call-sas-badge").hidden = !cs.sas;
   if (cs.sas) $("call-sas-badge").innerHTML = `${ICONS.shieldCheck(13)}<span>${cs.sas}</span>`;
   $("btn-call-minimize").innerHTML = ICONS.minimize(15);
   $("btn-call-minimize").hidden = cs.status === "incoming";
 
+  // Two-Participant Live Stage (shows clearly if peer joined, muted, listen-only, or audio flowing!)
   $("call-audio-stage").hidden = !!hasRemoteVideo;
-  $("call-big-avatar").innerHTML = renderAvatarHtml(av, "xl");
-  $("call-stage-note").textContent = cs.status === "connected"
-    ? (cs.sas ? `DTLS-SRTP Verified · Code ${cs.sas}` : "Encrypted P2P Voice Active")
-    : (cs.receiveOnly ? "No mic detected — listen-only mode ready" : "Peer-to-peer encrypted · Zero recording");
+  $("call-local-av").innerHTML = renderAvatarHtml(myAv, "lg");
+  $("call-local-name").textContent = `${id.name} (You)`;
+  const localSt = $("call-local-state");
+  if (cs.receiveOnly) { localSt.textContent = "No mic (Listen-only)"; localSt.className = "call-tile-state warn"; }
+  else if (cs.muted) { localSt.textContent = "Mic Muted"; localSt.className = "call-tile-state warn"; }
+  else { localSt.textContent = "Mic Live · Speak to test"; localSt.className = "call-tile-state live"; }
+  $("call-tile-local").classList.add("joined");
+
+  $("call-remote-av").innerHTML = renderAvatarHtml(peerAv, "lg");
+  $("call-remote-name").textContent = peerName;
+  const remoteSt = $("call-remote-state");
+  $("call-tile-remote").classList.toggle("joined", !!cs.peerJoined || cs.status === "connected");
+  if (cs.status === "incoming") { remoteSt.textContent = "Calling you…"; remoteSt.className = "call-tile-state live"; }
+  else if (cs.status === "outgoing" && !cs.peerJoined) { remoteSt.textContent = "Ringing (not joined yet)"; remoteSt.className = "call-tile-state"; }
+  else if (cs.status !== "connected") { remoteSt.textContent = "Joined · Linking audio…"; remoteSt.className = "call-tile-state warn"; }
+  else if (cs.peerReceiveOnly) { remoteSt.textContent = "Joined · Listen-only (no mic)"; remoteSt.className = "call-tile-state warn"; }
+  else if (cs.peerMuted) { remoteSt.textContent = "Joined · Muted"; remoteSt.className = "call-tile-state warn"; }
+  else if (!cs.hasRemoteAudio) { remoteSt.textContent = "Joined · Waiting for audio…"; remoteSt.className = "call-tile-state warn"; }
+  else { remoteSt.textContent = "Joined · Voice Connected"; remoteSt.className = "call-tile-state live"; }
+
+  const st = cs.stats || {};
+  const parts = [];
+  if (st.candidateType) parts.push(st.candidateType);
+  if (typeof st.rttMs === "number") parts.push(`${st.rttMs}ms`);
+  if (cs.status === "connected") parts.push(`RX ${st.rxPackets || 0} / TX ${st.txPackets || 0} pkts`);
+  else if (cs.iceState && cs.iceState !== "new") parts.push(`ICE: ${cs.iceState}`);
+  if (cs.sas) parts.push(`DTLS ${cs.sas}`);
+  $("call-telemetry").textContent = parts.length ? parts.join(" · ") : "End-to-end encrypted P2P audio (DTLS-SRTP)";
 
   lVid.hidden = !hasLocalVideo;
   $("call-incoming-controls").hidden = cs.status !== "incoming";
@@ -3631,7 +3715,10 @@ function renderCallUI() {
   $("btn-call-cam").classList.toggle("active", !cs.camOff && hasLocalVideo);
   $("btn-call-screen").innerHTML = ICONS.monitor(18);
   $("btn-call-screen").classList.toggle("active", !!cs.sharingScreen);
+  $("btn-call-reconnect").innerHTML = ICONS.refresh(16);
   $("btn-call-hangup").innerHTML = ICONS.phoneOff(18);
+
+  if (cs.status !== "incoming") populateCallMicList(cs.callId, cs.micDeviceId);
 }
 
 function renderInspector() {
@@ -3784,7 +3871,7 @@ function buildHubItems() {
       { iconHtml: ICONS.code(15), title: "Multiplayer Code Workspace", meta: "Live HTML/CSS/JS + Commits", star: true, run: () => { closeHub(); setChatView("code"); } },
       { iconHtml: ICONS.keep(15), title: "Keep Memo (Personal Cloud Locker)", meta: "Notes, links & files", kbd: "Ctrl+0", star: true, run: () => { closeHub(); openKeepMemo(); } },
       { iconHtml: ICONS.qr(15), title: "My QR Code & Add Friend by ID", meta: "No phone number needed", star: true, run: () => { closeHub(); openQrConnectModal(); } },
-      { iconHtml: ICONS.ladder(15), title: "Start Ladder Shuffle (Amidakuji)", meta: "Random lottery game", kbd: "/ladder", run: () => { closeHub(); openLadderBuilderModal(); } },
+      { iconHtml: ICONS.gamepad(15), title: "Play Multiplayer Games Together", meta: "Lichess, Gartic, Skribbl, Roblox…", kbd: "/games", run: () => { closeHub(); openGamesModal(); } },
       { iconHtml: ICONS.sparkles(15), title: state.prefs.minimalMode ? "Disable Minimalist Mode" : "Enable Minimalist Mode", meta: state.prefs.minimalMode ? "Active" : "Clean hand-drawn look", kbd: "Ctrl+Shift+L", run: () => { closeHub(); toggleMinimalMode(); } },
       { iconHtml: ICONS.user(15), title: "Edit Username, Bio & Avatar", meta: activeIdentity().name, kbd: "Ctrl+P", star: true, run: () => { closeHub(); openProfileModal(); } },
       { iconHtml: ICONS.shieldCheck(15), title: "Saved Account & Sync", meta: state.guest.accountType === "account" ? "Synced" : "Anonymous", run: () => { closeHub(); openAccountModal(); } },
@@ -4182,27 +4269,57 @@ function openForwardModal(msg) {
   });
 }
 
-function openLadderBuilderModal() {
-  const id = activeIdentity();
-  const { peerPk } = parseThreadKey(state.activeThreadKey);
-  const defaultPlayers = (peerPk && peerPk !== id.pk) ? `${id.name}, ${peerDisplayName(peerPk)}` : `${id.name}, Friend 2, Friend 3`;
+function openGamesModal() {
   const html = `
-    <div style="font-size:12.5px;color:var(--text-secondary)">Japanese Ghost Leg (*Amidakuji*) lottery right inside chat — everyone watches animated lines trace out the random results!</div>
-    <div><label class="field-label">Title</label><input id="lad-title" class="text-input" type="text" maxlength="48" value="Ladder Shuffle" /></div>
-    <div><label class="field-label">Participants (comma-separated, 2–8)</label><input id="lad-players" class="text-input" type="text" value="${escapeHtml(defaultPlayers)}" /></div>
-    <div><label class="field-label">Results / Prizes (comma-separated)</label><input id="lad-prizes" class="text-input" type="text" value="Goes First, Safe, Pays Coffee" placeholder="e.g. Pays bill, Safe, Dishes" /></div>
-    <div class="modal-actions"><button id="lad-cancel" class="btn btn-secondary" type="button">Cancel</button><button id="lad-go" class="btn btn-primary" type="button">Send Ladder Game</button></div>`;
-  openModal("Ladder Shuffle (Amidakuji)", html, (body) => {
-    body.querySelector("#lad-cancel").addEventListener("click", closeModal);
-    body.querySelector("#lad-go").addEventListener("click", () => {
-      const title = body.querySelector("#lad-title").value.trim() || "Ladder Shuffle";
-      const players = body.querySelector("#lad-players").value.split(",").map((s) => s.trim()).filter(Boolean);
-      const prizes = body.querySelector("#lad-prizes").value.split(",").map((s) => s.trim()).filter(Boolean);
-      if (players.length < 2) { toast("Enter at least 2 participants"); return; }
-      const ladder = generateLadder({ title, players, prizes });
+    <div style="font-size:12.5px;color:var(--text-secondary)">Launch real online multiplayer games — creates instant room links or drops an invite card right into chat.</div>
+    <div class="game-picker-list">
+      ${REAL_GAMES.map((g) => `
+        <button class="game-pick-row" type="button" data-pick-game="${escapeHtml(g.id)}">
+          <div style="min-width:0;flex:1">
+            <div style="font-size:13.5px;font-weight:600;color:var(--text-primary)">${escapeHtml(g.name)}</div>
+            <div style="font-size:11.5px;color:var(--text-secondary);margin-top:2px">${escapeHtml(g.sub)}</div>
+          </div>
+          <span class="gi-badge">${escapeHtml(g.tag)}</span>
+        </button>`).join("")}
+    </div>
+    <div style="border-top:1px solid var(--border-subtle);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+      <label class="field-label" style="margin:0">Or Send a Custom Room Invite (Roblox, Minecraft, Skribbl, Gartic…)</label>
+      <input id="cg-name" class="text-input" type="text" maxlength="48" placeholder="Game title (e.g. Roblox Obby)" />
+      <div class="input-row">
+        <input id="cg-url" class="text-input" type="url" placeholder="https://..." />
+        <button id="cg-send" class="btn btn-primary sm" type="button">Send Invite</button>
+      </div>
+    </div>`;
+  openModal("Play Multiplayer Games", html, (body) => {
+    body.querySelectorAll("[data-pick-game]").forEach((btn) => btn.addEventListener("click", async () => {
+      const g = REAL_GAMES.find((x) => x.id === btn.dataset.pickGame);
+      if (!g) return;
+      if (g.instantApi && g.id === "lichess") {
+        btn.disabled = true;
+        toast("Creating live Lichess 1v1 match…", 1800);
+        try {
+          const match = await createLichessMatch(300, 3);
+          closeModal();
+          setChatView("chat");
+          sendMessage("", null, { game: match });
+        } catch {
+          btn.disabled = false;
+          toast("Could not reach Lichess right now");
+        }
+        return;
+      }
       closeModal();
       setChatView("chat");
-      sendMessage("", null, { ladder });
+      sendMessage("", null, { game: { kind: "link", name: g.name, tag: g.tag, url: g.url, note: g.sub } });
+    }));
+
+    body.querySelector("#cg-send").addEventListener("click", () => {
+      const name = body.querySelector("#cg-name").value.trim() || "Game Room Invite";
+      const url = body.querySelector("#cg-url").value.trim();
+      if (!isSafeGameUrl(url)) { toast("Paste a valid https:// game link"); return; }
+      closeModal();
+      setChatView("chat");
+      sendMessage("", null, { game: { kind: "link", name, tag: "INVITE", url, note: "Join this multiplayer room together" } });
     });
   });
 }
@@ -4309,7 +4426,7 @@ function openShortcutsModal() {
       <div class="kbd-row"><span>Open Keep Memo (personal E2EE cloud locker)</span><kbd class="kbd-chip">Ctrl + 0</kbd></div>
       <div class="kbd-row"><span>Toggle Minimalist Mode (clean distraction-free UI)</span><kbd class="kbd-chip">Ctrl + Shift + L</kbd></div>
       <div class="kbd-row"><span>Multiplayer Live Code Workspace (PC &amp; Mobile)</span><kbd class="kbd-chip">Code Tab</kbd></div>
-      <div class="kbd-row"><span>Start Amidakuji Ladder Shuffle game</span><kbd class="kbd-chip">/ladder</kbd></div>
+      <div class="kbd-row"><span>Play real multiplayer games (Lichess, Gartic, Roblox…)</span><kbd class="kbd-chip">/games</kbd></div>
       <div class="kbd-row"><span>Command Hub (search, themes, QR, people)</span><kbd class="kbd-chip">Ctrl + K</kbd></div>
       <div class="kbd-row"><span>Cafe Privacy Blur (hover to reveal)</span><kbd class="kbd-chip">Ctrl + Shift + P</kbd></div>
       <div class="kbd-row"><span>Jump next / previous unread chat</span><kbd class="kbd-chip">Alt + Shift + ↑ / ↓</kbd></div>
@@ -5009,9 +5126,9 @@ function wireEvents() {
   $("btn-keep-memo").addEventListener("click", () => { closeMobileSidebar(); openKeepMemo(); });
   $("btn-open-saved").addEventListener("click", () => { closeMobileSidebar(); openSavedModal(); });
 
-  // Per-chat Chat / Albums / Notes tabs + Ladder Shuffle button
+  // Per-chat Chat / Albums / Notes / Code tabs + Real Games button
   document.querySelectorAll(".cv-tab").forEach((b) => b.addEventListener("click", () => setChatView(b.dataset.cview)));
-  $("btn-open-ladder").addEventListener("click", openLadderBuilderModal);
+  $("btn-open-games").addEventListener("click", openGamesModal);
 
   // Bulk Shift+Drag selection bar actions
   $("btn-bulk-copy").addEventListener("click", () => {
@@ -5054,6 +5171,7 @@ function wireEvents() {
   $("btn-peer-header").addEventListener("click", () => { state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
   $("btn-voice-call").addEventListener("click", () => { const { peerPk } = parseThreadKey(state.activeThreadKey); if (peerPk) startCallWith(peerPk, false); });
   $("btn-video-call").addEventListener("click", () => { const { peerPk } = parseThreadKey(state.activeThreadKey); if (peerPk) startCallWith(peerPk, true); });
+  $("btn-topbar-themes").addEventListener("click", openThemesModal);
   $("btn-chat-search").addEventListener("click", () => state.inchatOpen ? closeInchatSearch() : openInchatSearch());
   $("btn-inspector-toggle").addEventListener("click", () => { state.inspectorOpen = !state.inspectorOpen; renderInspector(); });
   $("btn-close-inspector").addEventListener("click", () => { state.inspectorOpen = false; renderInspector(); });
@@ -5082,7 +5200,7 @@ function wireEvents() {
   $("pinned-msg-jump").addEventListener("click", () => { const p = state.threadMeta.pinnedMsgs?.[state.activeThreadKey]; if (p?.id) jumpToMessage(p.id); });
   $("pinned-msg-clear").addEventListener("click", () => { if (!state.activeThreadKey) return; delete state.threadMeta.pinnedMsgs[state.activeThreadKey]; saveThreadMeta(state.threadMeta); renderPinnedMsgBar(); });
 
-  // Call buttons
+  // Call buttons + Audio Unlock + Mic Switcher + ICE Reconnect
   $("btn-call-accept").addEventListener("click", () => callMgr.acceptIncoming());
   $("btn-call-decline").addEventListener("click", () => callMgr.rejectIncoming());
   $("btn-call-hangup").addEventListener("click", () => callMgr.endCall(true, "Call ended"));
@@ -5093,6 +5211,12 @@ function wireEvents() {
   $("btn-call-screen").addEventListener("click", async () => { if ((await callMgr.toggleScreenShare()) === false) toast("Screen share cancelled"); });
   $("btn-call-minimize").addEventListener("click", () => callMgr.toggleMinimize());
   $("call-mini-expand").addEventListener("click", () => callMgr.toggleMinimize());
+  $("call-audio-unlock").addEventListener("click", () => attemptPlayRemoteAudio($("call-remote-audio")));
+  $("btn-call-reconnect").addEventListener("click", async () => { toast("Reconnecting P2P audio…", 1500); await callMgr.restartIce(); });
+  $("call-mic-select").addEventListener("change", async (e) => {
+    const ok = await callMgr.switchMicrophone(e.target.value);
+    toast(ok ? "Microphone switched" : "Could not switch microphone");
+  });
 
   // Friend's Power Control: Shift + Drag across messages to bulk-select for Shift + Backspace delete!
   let shiftDrag = null;
@@ -5242,7 +5366,7 @@ function wireEvents() {
   // Desktop double-click on message bubble -> instant Reply (ignores Shift/Alt modifier clicks!)
   $("message-stream").addEventListener("dblclick", (e) => {
     if (e.shiftKey || e.altKey) return;
-    if (e.target.closest("a, button, input, video, iframe, .yt-embed, .msg-image, .md-codeblock, .ladder-card")) return;
+    if (e.target.closest("a, button, input, video, iframe, .yt-embed, .msg-image, .md-codeblock, .game-invite-card")) return;
     const row = e.target.closest(".msg-row[data-msg-id]");
     if (!row || !state.activeThreadKey) return;
     const m = state.messagesByThread.get(state.activeThreadKey)?.get(row.dataset.msgId);
