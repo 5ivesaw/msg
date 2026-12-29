@@ -192,3 +192,34 @@ export function detectShortcodeAtCursor(text, cursorPos) {
   const start = cursorPos - query.length - 1; // index of ':'
   return { query, start, end: cursorPos };
 }
+
+// Detect emoji-only messages for WhatsApp/Telegram-style Jumbo Emoji scaling
+const graphemeSeg = typeof Intl !== "undefined" && Intl.Segmenter
+  ? new Intl.Segmenter("en", { granularity: "grapheme" })
+  : null;
+
+const EMOJI_GRAPHEME_RE = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2})(?:\uFE0F|\uFE0E|\p{Emoji_Modifier}|\u200D(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}))*$/u;
+
+export function analyzeEmojiOnly(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed || trimmed.length > 48) return { count: 0, tier: null };
+
+  const compact = trimmed.replace(/\s+/g, "");
+  if (!compact) return { count: 0, tier: null };
+
+  let clusters;
+  if (graphemeSeg) {
+    clusters = Array.from(graphemeSeg.segment(compact), (s) => s.segment);
+  } else {
+    clusters = Array.from(compact);
+  }
+  if (!clusters.length || clusters.length > 6) return { count: 0, tier: null };
+
+  for (const g of clusters) {
+    if (!EMOJI_GRAPHEME_RE.test(g)) return { count: 0, tier: null };
+  }
+
+  if (clusters.length === 1) return { count: 1, tier: "jumbo" };
+  if (clusters.length <= 3) return { count: clusters.length, tier: "large" };
+  return { count: clusters.length, tier: "medium" };
+}

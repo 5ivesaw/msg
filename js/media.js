@@ -1,9 +1,9 @@
 // Client-side AES-256-GCM Encrypted Media (Images, GIFs, Videos, Voice Notes, Files)
 // + Blossom BUD-02 Uploader + Real Voice Recorder + Rich Link Embeds
 
-import { APP_CONFIG } from "./config.js?v=3002";
-import { createSignedEvent, decryptMediaBytes, encryptMediaBytes, toBase64 } from "./crypto.js?v=3002";
-import { compressImageFile } from "./storage.js?v=3002";
+import { APP_CONFIG } from "./config.js?v=3003";
+import { createSignedEvent, decryptMediaBytes, encryptMediaBytes, toBase64 } from "./crypto.js?v=3003";
+import { compressImageFile } from "./storage.js?v=3003";
 
 // Cache decrypted blob URLs by encrypted URL or media ID so media never re-downloads
 const decryptedUrlCache = new Map();
@@ -224,6 +224,35 @@ export function extractEmbeds(text) {
     }
   }
   return embeds;
+}
+
+// Fetch rich oEmbed metadata (YouTube title + channel) with CORS & in-memory cache
+const oembedCache = new Map();
+export async function fetchOEmbedMeta(url) {
+  if (!url) return null;
+  if (oembedCache.has(url)) return oembedCache.get(url);
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 4500);
+    const res = await fetch(`https://noembed.com/embed?url=${encodeURIComponent(url)}`, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || data.error || !data.title) return null;
+    const meta = {
+      title: String(data.title).slice(0, 120),
+      author: String(data.author_name || data.provider_name || "YouTube").slice(0, 60),
+      provider: String(data.provider_name || "YouTube")
+    };
+    oembedCache.set(url, meta);
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
+export function getCachedOEmbed(url) {
+  return oembedCache.get(url) || null;
 }
 
 // ===================== Real Voice Note Recorder (MediaRecorder + Live Meter) =====================

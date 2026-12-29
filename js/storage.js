@@ -1,6 +1,6 @@
 // Local session persistence, portable accounts, friends, saved messages, themes, and image compression
 
-import { generateKeypair, randomId } from "./crypto.js?v=3002";
+import { generateKeypair, randomId } from "./crypto.js?v=3003";
 
 const KEYS = {
   guest: "5msg_guest_v2",
@@ -167,6 +167,7 @@ export function loadPrefs() {
     notifyDiscord: true,
     enterToSend: true,
     stealthTitle: false,
+    privacyBlur: false,
     invisible: false,
     sidebarCollapsed: false,
     railCollapsed: false,

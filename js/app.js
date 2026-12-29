@@ -1,4 +1,4 @@
-import { APP_CONFIG } from "./config.js?v=3002";
+import { APP_CONFIG } from "./config.js?v=3003";
 import {
   accountKeypairFromCredentials,
   createSignedEvent,
@@ -7,29 +7,32 @@ import {
   randomId,
   unlockAdminVault,
   verifyEventId
-} from "./crypto.js?v=3002";
-import { RelayPool } from "./relay.js?v=3002";
-import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3002";
-import { CallManager } from "./call.js?v=3002";
+} from "./crypto.js?v=3003";
+import { RelayPool } from "./relay.js?v=3003";
+import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3003";
+import { CallManager } from "./call.js?v=3003";
 import {
   EMOJI_CATEGORIES,
   EMOJI_DATA,
+  analyzeEmojiOnly,
   detectShortcodeAtCursor,
   replaceCompletedShortcodes,
   searchEmojis
-} from "./emoji.js?v=3002";
-import { ICONS } from "./icons.js?v=3002";
-import { escapeHtml, renderMarkdown } from "./markdown.js?v=3002";
+} from "./emoji.js?v=3003";
+import { ICONS } from "./icons.js?v=3003";
+import { escapeHtml, renderMarkdown } from "./markdown.js?v=3003";
 import {
   VoiceRecorder,
   classifyFile,
   extractEmbeds,
+  fetchOEmbedMeta,
   formatBytes,
   getCachedMediaUrl,
+  getCachedOEmbed,
   prepareEncryptedMedia,
   resolveMediaObjectUrl
-} from "./media.js?v=3002";
-import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3002";
+} from "./media.js?v=3003";
+import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3003";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
@@ -53,7 +56,7 @@ import {
   saveThreadMeta,
   serializeAvatarForNetwork,
   wipeGuestSession
-} from "./storage.js?v=3002";
+} from "./storage.js?v=3003";
 
 const $ = (id) => document.getElementById(id);
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "🔥", "👀", "🫡"];
@@ -93,7 +96,13 @@ const state = {
   // Emoji picker & :shortcode: state
   emojiOpen: false,
   emojiCat: "Faces",
+  emojiCatsRendered: false,
   shortcodeActive: null, // { query, start, end, matches, idx }
+
+  // Per-thread drafts, unread divider & Baileys-style delivery retry outbox
+  drafts: new Map(), // threadKey -> unsent draft text
+  retryOutbox: new Map(), // msgId -> { event, msgObj, retries }
+  unreadDividerBeforeId: null,
 
   // Auto-update state
   pendingUpdateBuild: null,
@@ -737,7 +746,7 @@ async function handleIncomingEvent(ev) {
         // Patch ONLY this single message in place — ZERO flicker!
         patchMessageNode(msgObj);
       } else if (state.historyLoaded && dom.threadKey === key) {
-        // Append smoothly with FLIP glide — ZERO full-list re-render!
+        // Append smoothly with GPU entrance + rAF glide — ZERO full-list re-render, ZERO flick!
         appendMessageSmooth(msgObj, { scrollIfNearBottom: true });
       } else if (!state.historyLoaded) {
         // Batch initial history cleanly until EOSE
@@ -886,8 +895,11 @@ async function sendMessage(rawText, overrideMedia = null) {
     state.uploadingMedia = false;
   }
 
-  // Clear composer immediately (optimistic UI — 0ms latency!)
+  // Clear composer & thread draft immediately (optimistic UI — 0ms latency!)
   $("composer-input").value = "";
+  state.drafts.delete(key);
+  state.unreadDividerBeforeId = null;
+  $("message-stream").querySelector(".unread-divider")?.remove();
   autoResizeComposer();
   state.replyTarget = null;
   clearPendingFile();
@@ -936,13 +948,14 @@ async function sendMessage(rawText, overrideMedia = null) {
     ts
   };
 
+  let signedEvent = null;
   try {
     const ct = await encryptPayload(id.sk, peerPk, payload);
-    const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
+    signedEvent = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
       ["d", "5m:" + msgId], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
     ]);
 
-    const pubPromise = pool.publish(ev, { waitAck: true, timeoutMs: 4500 });
+    const pubPromise = pool.publish(signedEvent, { waitAck: true, timeoutMs: 4500 });
 
     // Background profile sync + Discord notification (NEVER delays relay delivery!)
     const syncSig = `${id.pk}:${id.name}:${id.bio}:${serializeAvatarForNetwork(id.profileObj)}:${peerPk}`;
@@ -964,15 +977,58 @@ async function sendMessage(rawText, overrideMedia = null) {
     }
 
     const pubRes = await pubPromise;
-    msgObj.status = pubRes.ok ? "delivered" : "failed";
+    if (pubRes.ok) {
+      state.retryOutbox.delete(msgId);
+      msgObj.status = "delivered";
+    } else {
+      msgObj.status = "failed";
+      state.retryOutbox.set(msgId, { event: signedEvent, msgObj, retries: 0 });
+    }
     if (state.mode === "guest") persistLocalCache();
     // Patch ONLY this single bubble's status tick — ZERO flicker!
     patchMessageNode(msgObj);
   } catch (err) {
     console.error("Send failed:", err);
     msgObj.status = "failed";
+    if (signedEvent) state.retryOutbox.set(msgId, { event: signedEvent, msgObj, retries: 0 });
     patchMessageNode(msgObj);
-    toast("Failed to send — check connection");
+    toast("Failed to send — will retry automatically");
+  }
+}
+
+async function retryMessageSend(msgId, isAuto = false) {
+  const entry = state.retryOutbox.get(msgId);
+  if (!entry) return;
+  if (isAuto && entry.retries >= 5) return;
+  if (entry.inFlight) return;
+  entry.inFlight = true;
+  entry.retries++;
+  entry.msgObj.status = "sending";
+  patchMessageNode(entry.msgObj);
+  try {
+    const res = await pool.publish(entry.event, { waitAck: true, timeoutMs: 4500 });
+    entry.inFlight = false;
+    if (res.ok) {
+      state.retryOutbox.delete(msgId);
+      entry.msgObj.status = "delivered";
+      if (state.mode === "guest") persistLocalCache();
+      patchMessageNode(entry.msgObj);
+      if (!isAuto) toast("Message delivered");
+    } else {
+      entry.msgObj.status = "failed";
+      patchMessageNode(entry.msgObj);
+    }
+  } catch {
+    entry.inFlight = false;
+    entry.msgObj.status = "failed";
+    patchMessageNode(entry.msgObj);
+  }
+}
+
+function flushRetryOutbox() {
+  if (!state.retryOutbox.size || state.relayStatus.connected <= 0) return;
+  for (const msgId of Array.from(state.retryOutbox.keys())) {
+    retryMessageSend(msgId, true);
   }
 }
 
@@ -1100,13 +1156,13 @@ function openDmWithPeer(pk) {
   selectThread(key);
 }
 
-// ===================== Zero-Flicker Incremental DOM + FLIP Message Engine =====================
+// ===================== Zero-Flicker High-FPS Incremental Message Engine =====================
 
 function buildInlineMetaHtml(m, isOut, seenUpTo) {
   let tick = "";
   if (isOut) {
     if (m.status === "sending") tick = `<span class="msg-tick">…</span>`;
-    else if (m.status === "failed") tick = `<span class="msg-tick failed">!</span>`;
+    else if (m.status === "failed") tick = `<button class="msg-tick failed" type="button" data-retry-msg="${escapeHtml(m.id)}" title="Click to retry">! Retry</button>`;
     else if (m.ts <= seenUpTo) tick = `<span class="msg-tick seen" title="Seen">${ICONS.checks(12)}</span>`;
     else tick = `<span class="msg-tick" title="Delivered">${ICONS.check(12)}</span>`;
   }
@@ -1162,15 +1218,39 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
   }
 
   let embedHtml = "";
-  for (const em of extractEmbeds(m.text)) {
+  const embeds = extractEmbeds(m.text);
+  const ytMetaToFetch = [];
+  for (const em of embeds) {
     if (em.type === "youtube") {
-      embedHtml += `<div class="yt-embed" data-yt-id="${escapeHtml(em.id)}"><img src="${escapeHtml(em.thumb)}" alt="YouTube" loading="lazy" /><div class="yt-play-badge"><span class="yt-play-circle">${ICONS.play(18)}</span></div></div>`;
+      const cachedMeta = getCachedOEmbed(em.url);
+      if (!cachedMeta) ytMetaToFetch.push(em);
+      const ytTitle = cachedMeta ? cachedMeta.title : "YouTube Video";
+      const ytSub = cachedMeta ? `${cachedMeta.author} · ${cachedMeta.provider || "YouTube"}` : "Click to play inline";
+      embedHtml += `
+        <div class="yt-embed" data-yt-id="${escapeHtml(em.id)}" data-yt-url="${escapeHtml(em.url)}">
+          <div class="yt-thumb-wrap">
+            <img src="${escapeHtml(em.thumb)}" alt="YouTube" loading="lazy" />
+            <div class="yt-play-badge"><span class="yt-play-circle">${ICONS.play(18)}</span></div>
+          </div>
+          <div class="yt-meta">
+            <div class="yt-meta-title">${escapeHtml(ytTitle)}</div>
+            <div class="yt-meta-sub">${escapeHtml(ytSub)}</div>
+          </div>
+        </div>`;
     } else if (em.type === "gif" || em.type === "image") {
       embedHtml += `<div class="media-slot ${em.type === "gif" ? "gif-badge" : ""}"><img class="msg-image" src="${escapeHtml(em.url)}" data-lightbox-src="${escapeHtml(em.url)}" data-lightbox-type="image" loading="lazy" alt="" /></div>`;
     } else if (em.type === "video") {
       embedHtml += `<div class="media-slot"><video class="msg-video" src="${escapeHtml(em.url)}" controls playsinline preload="metadata"></video></div>`;
     }
   }
+
+  const emoInfo = !m.media && embeds.length === 0 ? analyzeEmojiOnly(m.text) : { count: 0, tier: null };
+  const hasYtEmbed = embeds.some((em) => em.type === "youtube");
+  const hasMediaEmbed = !hasYtEmbed && embeds.length > 0;
+  const bubbleClasses = ["msg-bubble"];
+  if (emoInfo.tier) bubbleClasses.push(`emoji-${emoInfo.tier}`);
+  if (hasYtEmbed) bubbleClasses.push("has-embed");
+  else if (hasMediaEmbed) bubbleClasses.push("has-media-embed");
 
   const inlineMeta = `<span class="msg-inline-meta">${buildInlineMetaHtml(m, isOut, seenUpTo)}</span>`;
   const reactHtml = buildReactionsHtml(m.id);
@@ -1186,7 +1266,7 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
       ${roleTag}${ccBadge}
     </div>
     <div class="msg-cluster">
-      <div class="msg-bubble">
+      <div class="${bubbleClasses.join(" ")}">
         ${replyHtml}
         <div class="msg-body-wrap">
           ${bodyHtml}
@@ -1207,10 +1287,40 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
     el.addEventListener("animationend", () => el.classList.remove("is-entering"), { once: true });
   }
 
+  // Keep scroll gently pinned when async images or YouTube thumbnails finish sizing
+  const trackImgLoad = (rootEl) => {
+    rootEl.querySelectorAll("img").forEach((img) => {
+      if (img.complete) return;
+      img.addEventListener("load", () => {
+        if (isNearBottom()) smoothScrollToBottom(260);
+      }, { once: true });
+    });
+  };
+  trackImgLoad(el);
+
+  for (const em of ytMetaToFetch) {
+    fetchOEmbedMeta(em.url).then((meta) => {
+      if (!meta) return;
+      const card = el.querySelector(`.yt-embed[data-yt-id="${CSS.escape(em.id)}"]`);
+      if (!card) return;
+      const wasNear = isNearBottom();
+      const tEl = card.querySelector(".yt-meta-title");
+      const sEl = card.querySelector(".yt-meta-sub");
+      if (tEl) tEl.textContent = meta.title;
+      if (sEl) sEl.textContent = `${meta.author} · ${meta.provider || "YouTube"}`;
+      if (wasNear) smoothScrollToBottom(260);
+    });
+  }
+
   if (needsMediaDecrypt && m.media) {
     resolveMediaObjectUrl(m.media).then((objUrl) => {
       const slot = el.querySelector(`[data-media-slot="${CSS.escape(m.id)}"]`);
-      if (slot && objUrl) slot.outerHTML = renderMediaHtml(m.media, objUrl, m.id);
+      if (slot && objUrl) {
+        const wasNear = isNearBottom();
+        slot.outerHTML = renderMediaHtml(m.media, objUrl, m.id);
+        trackImgLoad(el);
+        if (wasNear) smoothScrollToBottom(260);
+      }
     }).catch(() => {
       const slot = el.querySelector(`[data-media-slot="${CSS.escape(m.id)}"]`);
       if (slot) slot.innerHTML = `<div class="media-placeholder"><span>Media unavailable</span></div>`;
@@ -1254,8 +1364,15 @@ function rebuildMessageStream(scrollBottom = false) {
       lastDate = dLabel;
     }
 
-    const isGrouped = !newDay && !!prev && prev.fromPk === m.fromPk && Math.abs(m.ts - prev.ts) < 240000 && !m.replyTo;
-    const hasNext = !!next && next.fromPk === m.fromPk && Math.abs(next.ts - m.ts) < 240000 && formatDateLabel(next.ts) === dLabel && !next.replyTo;
+    if (state.unreadDividerBeforeId && m.id === state.unreadDividerBeforeId) {
+      const udiv = document.createElement("div");
+      udiv.className = "unread-divider";
+      udiv.textContent = "New messages";
+      frag.appendChild(udiv);
+    }
+
+    const isGrouped = !newDay && !!prev && prev.fromPk === m.fromPk && Math.abs(m.ts - prev.ts) < 240000 && !m.replyTo && m.id !== state.unreadDividerBeforeId;
+    const hasNext = !!next && next.fromPk === m.fromPk && Math.abs(next.ts - m.ts) < 240000 && formatDateLabel(next.ts) === dLabel && !next.replyTo && next.id !== state.unreadDividerBeforeId;
 
     const el = buildMessageElement(m, { isGrouped, hasNext, animate: false });
     dom.nodes.set(m.id, el);
@@ -1288,10 +1405,6 @@ function appendMessageSmooth(m, { forceScroll = false, scrollIfNearBottom = fals
     dom.lastMsg = null;
   }
 
-  // FLIP Step 1 (First): capture top of last 16 visible nodes before append
-  const existingChildren = Array.from(stream.children).slice(-16);
-  const firstRects = existingChildren.map((c) => c.getBoundingClientRect().top);
-
   const dLabel = formatDateLabel(m.ts);
   const newDay = dLabel !== dom.lastDate;
   if (newDay) {
@@ -1313,23 +1426,9 @@ function appendMessageSmooth(m, { forceScroll = false, scrollIfNearBottom = fals
   dom.lastMsg = m;
   stream.appendChild(el);
 
-  // FLIP Step 2 & 3 (Last + Invert + Play): smooth upward glide of existing bubbles
-  existingChildren.forEach((child, idx) => {
-    const deltaY = firstRects[idx] - child.getBoundingClientRect().top;
-    if (Math.abs(deltaY) < 1 || Math.abs(deltaY) > 260) return;
-    child.style.transition = "none";
-    child.style.transform = `translateY(${deltaY}px)`;
-    child.getBoundingClientRect(); // force single flush
-    child.style.transition = "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)";
-    child.style.transform = "translateY(0)";
-    child.addEventListener("transitionend", () => {
-      child.style.transition = "";
-      child.style.transform = "";
-    }, { once: true });
-  });
-
+  // Pure GPU entrance + single silky rAF scroll glide — ZERO FLIP conflict, ZERO flick!
   if (forceScroll || (scrollIfNearBottom && wasNear)) {
-    scrollToBottom(false);
+    smoothScrollToBottom(320);
   }
   updateScrollButton();
 }
@@ -1347,6 +1446,14 @@ function patchMessageNode(m) {
   if (proseEl && m.text) {
     const nextHtml = renderMarkdown(m.text);
     if (proseEl.innerHTML !== nextHtml) proseEl.innerHTML = nextHtml;
+  }
+
+  const bubble = el.querySelector(".msg-bubble");
+  if (bubble) {
+    bubble.classList.remove("emoji-jumbo", "emoji-large", "emoji-medium");
+    const embeds = extractEmbeds(m.text);
+    const emoInfo = !m.media && embeds.length === 0 ? analyzeEmojiOnly(m.text) : { tier: null };
+    if (emoInfo.tier) bubble.classList.add(`emoji-${emoInfo.tier}`);
   }
 }
 
@@ -1495,6 +1602,7 @@ function setDensity(density) {
 function applyPrefsToDom() {
   document.documentElement.dataset.theme = state.prefs.theme || "obsidian";
   document.documentElement.dataset.density = state.prefs.density || "bubbles";
+  document.documentElement.classList.toggle("privacy-blur", !!state.prefs.privacyBlur);
   $("app").classList.toggle("sidebar-collapsed", !!state.prefs.sidebarCollapsed);
   updateDocumentTitle();
 }
@@ -1560,9 +1668,10 @@ function renderSidebar(force = false) {
     .sort((a, b) => b.updatedAt - a.updatedAt);
 
   // Signature diff: skip DOM write completely if nothing changed!
-  const sig = `${state.mode}|${state.activeThreadKey}|${state.threadFilter}|` + keys.map((k) =>
-    `${k.key}:${k.unread}:${k.online ? 1 : 0}:${k.isTyp ? 1 : 0}:${k.pinned ? 1 : 0}:${peerDisplayName(k.peerPk)}:${k.lastMsg?.id || ""}:${(k.lastMsg?.text || "").slice(0, 20)}:${formatRelTime(k.updatedAt)}`
-  ).join(";");
+  const sig = `${state.mode}|${state.activeThreadKey}|${state.threadFilter}|` + keys.map((k) => {
+    const d = k.key !== state.activeThreadKey ? (state.drafts.get(k.key) || "").trim().slice(0, 18) : "";
+    return `${k.key}:${k.unread}:${k.online ? 1 : 0}:${k.isTyp ? 1 : 0}:${k.pinned ? 1 : 0}:${peerDisplayName(k.peerPk)}:${k.lastMsg?.id || ""}:${(k.lastMsg?.text || "").slice(0, 20)}:${d}:${formatRelTime(k.updatedAt)}`;
+  }).join(";");
   if (!force && sig === dom.sidebarListSig) return;
   dom.sidebarListSig = sig;
 
@@ -1589,11 +1698,13 @@ function renderThreadRow(item) {
   const cc = state.mode === "admin" && prof?.meta?.countryCode ? `<span class="cc-pill">${escapeHtml(prof.meta.countryCode)}</span>` : "";
   const title = state.mode === "admin" ? peerDisplayName(item.peerPk) : getThreadTitle(item.key);
 
-  let sub = "";
-  if (item.isTyp) sub = "typing…";
-  else if (item.lastMsg?.text) sub = item.lastMsg.text.slice(0, 42);
-  else if (item.lastMsg?.media) sub = `[${item.lastMsg.media.kind}]`;
-  else sub = state.mode === "admin" ? getThreadTitle(item.key) : "Start chatting";
+  const draftText = !isActive ? (state.drafts.get(item.key) || "").trim() : "";
+  let subHtml = "";
+  if (item.isTyp) subHtml = "typing…";
+  else if (draftText) subHtml = `<span class="draft-prefix">Draft:</span> ${escapeHtml(draftText.slice(0, 36))}`;
+  else if (item.lastMsg?.text) subHtml = escapeHtml(item.lastMsg.text.slice(0, 42));
+  else if (item.lastMsg?.media) subHtml = escapeHtml(`[${item.lastMsg.media.kind}]`);
+  else subHtml = escapeHtml(state.mode === "admin" ? getThreadTitle(item.key) : "Start chatting");
 
   return `
     <div class="thread-item ${isActive ? "active" : ""}" data-thread-key="${escapeHtml(item.key)}">
@@ -1603,7 +1714,7 @@ function renderThreadRow(item) {
           ${cc}<span class="thread-item-title">${escapeHtml(title)}</span>
           ${item.updatedAt ? `<span class="thread-item-time">${formatRelTime(item.updatedAt)}</span>` : ""}
         </div>
-        <div class="thread-item-sub ${item.isTyp ? "typing" : ""}">${escapeHtml(sub)}</div>
+        <div class="thread-item-sub ${item.isTyp ? "typing" : ""}">${subHtml}</div>
       </div>
       ${item.unread > 0 ? `<span class="thread-unread-pill">${item.unread > 9 ? "9+" : item.unread}</span>` : ""}
     </div>`;
@@ -1726,14 +1837,19 @@ function renderContextStrip() {
 
 function renderTyping() {
   const slot = $("typing-bubble-slot");
-  if (!state.activeThreadKey) { slot.hidden = true; return; }
+  if (!state.activeThreadKey) { slot.classList.remove("open"); return; }
   const t = state.typing.get(state.activeThreadKey);
   const active = !!t && t.untilMs > Date.now();
-  const wasHidden = slot.hidden;
-  slot.hidden = !active;
+  const wasOpen = slot.classList.contains("open");
   if (active) {
     $("typing-label").textContent = `${t.name} is typing`;
-    if (wasHidden && isNearBottom()) scrollToBottom(false);
+    if (!wasOpen) {
+      const near = isNearBottom();
+      slot.classList.add("open");
+      if (near) smoothScrollToBottom(300);
+    }
+  } else if (wasOpen) {
+    slot.classList.remove("open");
   }
 }
 
@@ -1798,11 +1914,21 @@ function closeEmojiPicker() {
   $("ep-search").setAttribute("readonly", "");
 }
 
-function renderEmojiPicker() {
-  const q = $("ep-search").value.trim();
+function ensureEmojiCategories() {
+  if (state.emojiCatsRendered) return;
+  state.emojiCatsRendered = true;
   $("ep-cats").innerHTML = EMOJI_CATEGORIES.map((c) =>
-    `<button class="ep-cat-btn ${!q && state.emojiCat === c ? "active" : ""}" data-ep-cat="${c}" type="button">${c}</button>`
+    `<button class="ep-cat-btn" data-ep-cat="${c}" type="button">${c}</button>`
   ).join("");
+}
+
+function renderEmojiPicker() {
+  ensureEmojiCategories();
+  const q = $("ep-search").value.trim();
+  // Update .active in place — NEVER overwrite #ep-cats innerHTML on click (prevents detached target closing picker!)
+  $("ep-cats").querySelectorAll(".ep-cat-btn").forEach((btn) => {
+    btn.classList.toggle("active", !q && state.emojiCat === btn.dataset.epCat);
+  });
 
   const list = q
     ? searchEmojis(q, 48)
@@ -2086,11 +2212,20 @@ function updateHubRightPane() {
     b.querySelector(".opt-check").innerHTML = active ? ICONS.check(14) : "";
   });
   document.querySelectorAll("#hub-density-seg .hub-seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.density === state.prefs.density));
+  $("hub-toggle-blur").classList.toggle("active", !!state.prefs.privacyBlur);
   $("hub-toggle-stealth").classList.toggle("active", !!state.prefs.stealthTitle);
   $("hub-toggle-invisible").classList.toggle("active", !!state.prefs.invisible);
   $("hub-toggle-enter").classList.toggle("active", !!state.prefs.enterToSend);
   $("hub-toggle-discord").classList.toggle("active", !!state.prefs.notifyDiscord);
   $("hub-footer-text").textContent = state.mode === "admin" ? "Admin Active" : "E2EE Active";
+}
+
+function togglePrivacyBlur() {
+  state.prefs.privacyBlur = !state.prefs.privacyBlur;
+  savePrefs(state.prefs);
+  applyPrefsToDom();
+  updateHubRightPane();
+  toast(state.prefs.privacyBlur ? "Privacy blur on (hover to reveal)" : "Privacy blur off");
 }
 
 function buildHubItems() {
@@ -2106,6 +2241,7 @@ function buildHubItems() {
       { iconHtml: state.mode === "admin" ? ICONS.lock(15) : ICONS.key(15), title: state.mode === "admin" ? "Lock Admin Mode" : "Unlock Admin Inbox", meta: state.mode === "admin" ? "Active" : "Passphrase", kbd: "Ctrl+Shift+A", run: () => { closeHub(); state.mode === "admin" ? lockAdminMode() : openAdminModal(); } },
       { iconHtml: ICONS.plus(15), title: "New Chat with 5ivesaw", meta: "Fresh thread", kbd: "Ctrl+N", run: () => { closeHub(); createNewAdminThread(); } },
       { iconHtml: ICONS.image(15), title: "Shared Media Gallery", meta: "Photos, GIFs, videos", run: () => { closeHub(); openMediaModal(); } },
+      { iconHtml: ICONS.shieldCheck(15), title: state.prefs.privacyBlur ? "Disable Cafe Privacy Blur" : "Enable Cafe Privacy Blur", meta: state.prefs.privacyBlur ? "Blurred" : "Off", kbd: "Ctrl+Shift+P", run: () => { closeHub(); togglePrivacyBlur(); } },
       { iconHtml: ICONS.logout(15), title: "Wipe Browser Session", meta: "Cafe safe clear", run: () => { closeHub(); confirmWipeGuest(); } }
     ];
   } else if (state.hubTab === "chats") {
@@ -2459,13 +2595,51 @@ function confirmWipeGuest() {
 function showContextMenu(x, y, html, onBind) {
   const pop = $("popover-menu");
   pop.innerHTML = html;
+  pop.style.visibility = "hidden";
   pop.hidden = false;
-  const pw = pop.offsetWidth || 204, ph = pop.offsetHeight || 180;
-  pop.style.left = `${Math.min(window.innerWidth - pw - 10, Math.max(10, x))}px`;
-  pop.style.top = `${Math.min(window.innerHeight - ph - 10, Math.max(10, y))}px`;
+  const pw = pop.offsetWidth || 208;
+  const ph = pop.offsetHeight || 180;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const pad = 10;
+
+  const openLeft = x + pw + pad > vw && x - pw >= pad;
+  const openUp = y + ph + pad > vh && y - ph >= pad;
+
+  const left = openLeft
+    ? Math.max(pad, x - pw)
+    : Math.min(vw - pw - pad, Math.max(pad, x));
+  const top = openUp
+    ? Math.max(pad, y - ph)
+    : Math.min(vh - ph - pad, Math.max(pad, y));
+
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+  pop.style.transformOrigin = `${openUp ? "bottom" : "top"} ${openLeft ? "right" : "left"}`;
+  pop.style.visibility = "";
   if (onBind) onBind(pop);
 }
 function hidePopover() { $("popover-menu").hidden = true; }
+
+function triggerReplyToMessage(m) {
+  if (!m) return;
+  const myPk = activeIdentity().pk;
+  state.editingMsg = null;
+  state.replyTarget = {
+    id: m.id,
+    author: m.fromPk === myPk ? activeIdentity().name : (state.profiles.get(m.fromPk)?.name || m.senderName || peerDisplayName(m.fromPk)),
+    snippet: (m.text || (m.media ? `[${m.media.kind}]` : "Media")).slice(0, 120)
+  };
+  renderStaging();
+  const el = dom.nodes.get(m.id);
+  if (el) {
+    el.classList.remove("pulse-highlight");
+    void el.offsetWidth;
+    el.classList.add("pulse-highlight");
+    setTimeout(() => el.classList.remove("pulse-highlight"), 950);
+  }
+  $("composer-input").focus();
+}
 
 function openMessageMenu(x, y, m) {
   const isOut = m.fromPk === activeIdentity().pk;
@@ -2482,8 +2656,7 @@ function openMessageMenu(x, y, m) {
     pop.querySelectorAll("[data-pick-em]").forEach((b) => b.addEventListener("click", () => { hidePopover(); sendReaction(m.id, b.dataset.pickEm); }));
     pop.querySelector('[data-c="reply"]').addEventListener("click", () => {
       hidePopover();
-      state.replyTarget = { id: m.id, author: m.senderName, snippet: (m.text || "Media").slice(0, 120) };
-      renderStaging(); $("composer-input").focus();
+      triggerReplyToMessage(m);
     });
     pop.querySelector('[data-c="edit"]')?.addEventListener("click", () => { hidePopover(); startEditMessage(m); });
     pop.querySelector('[data-c="pin"]').addEventListener("click", () => { hidePopover(); pinMessageInThread(state.activeThreadKey, m); });
@@ -2611,13 +2784,52 @@ async function startCallWith(peerPk, video) {
   catch (err) { toast(err.message || "Could not start call"); }
 }
 
+let scrollAnimId = null;
+
+function cancelSmoothScroll() {
+  if (scrollAnimId !== null) {
+    cancelAnimationFrame(scrollAnimId);
+    scrollAnimId = null;
+  }
+}
+
+function smoothScrollToBottom(duration = 320) {
+  const el = $("message-scroll");
+  if (!el) return;
+  cancelSmoothScroll();
+  const startTop = el.scrollTop;
+  const endTop = Math.max(0, el.scrollHeight - el.clientHeight);
+  const dist = endTop - startTop;
+  if (Math.abs(dist) < 2) {
+    el.scrollTop = endTop;
+    return;
+  }
+  const dur = Math.min(460, Math.max(duration, Math.min(420, Math.abs(dist) * 0.45)));
+  const startTime = performance.now();
+  const step = (now) => {
+    const t = Math.min(1, (now - startTime) / dur);
+    const ease = 1 - Math.pow(1 - t, 3.2);
+    const liveEnd = Math.max(0, el.scrollHeight - el.clientHeight);
+    el.scrollTop = startTop + (liveEnd - startTop) * ease;
+    if (t < 1) {
+      scrollAnimId = requestAnimationFrame(step);
+    } else {
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      scrollAnimId = null;
+    }
+  };
+  scrollAnimId = requestAnimationFrame(step);
+}
+
 function isNearBottom() {
   const el = $("message-scroll");
   return el.scrollHeight - el.scrollTop - el.clientHeight < 120;
 }
 function scrollToBottom(instant = false) {
   const el = $("message-scroll");
-  el.scrollTo({ top: el.scrollHeight, behavior: instant ? "auto" : "smooth" });
+  cancelSmoothScroll();
+  if (instant) el.scrollTop = el.scrollHeight;
+  else smoothScrollToBottom(320);
   state.unreadWhileScrolled = 0;
   updateScrollButton();
 }
@@ -2631,11 +2843,34 @@ function updateScrollButton() {
 }
 
 function selectThread(key) {
+  const prevKey = state.activeThreadKey;
+  if (prevKey && prevKey !== key && !state.editingMsg) {
+    const curVal = $("composer-input").value;
+    if (curVal.trim()) state.drafts.set(prevKey, curVal);
+    else state.drafts.delete(prevKey);
+  }
+
+  // Capture first unread incoming message BEFORE marking thread read
+  const myPk = activeIdentity().pk;
+  const prevLastRead = state.threadMeta.lastRead[key] || 0;
+  const firstUnread = prevKey !== key
+    ? getThreadMessages(key).find((m) => m.fromPk !== myPk && m.ts > prevLastRead)
+    : null;
+  state.unreadDividerBeforeId = firstUnread ? firstUnread.id : null;
+
   state.activeThreadKey = key;
   state.replyTarget = null;
   state.editingMsg = null;
   state.unreadWhileScrolled = 0;
   closeInchatSearch();
+
+  // Restore saved draft for this thread
+  const restored = state.drafts.get(key) || "";
+  $("composer-input").value = restored;
+  autoResizeComposer();
+  updateSendButton();
+  renderStaging();
+
   if (state.mode === "guest") {
     const { peerPk, threadId } = parseThreadKey(key);
     if (peerPk === APP_CONFIG.adminPubkey) { state.guest.activeThreadId = threadId; saveGuestSession(state.guest); }
@@ -2883,11 +3118,20 @@ function wireEvents() {
 
   // Message Stream delegated clicks
   $("message-stream").addEventListener("click", (e) => {
+    const retryBtn = e.target.closest("[data-retry-msg]");
+    if (retryBtn) { retryMessageSend(retryBtn.dataset.retryMsg, false); return; }
+
     const copyCode = e.target.closest("[data-copy-code]");
     if (copyCode) { copyText(copyCode.dataset.copyCode, "Code copied"); copyCode.textContent = "Copied"; setTimeout(() => { copyCode.textContent = "Copy"; }, 1200); return; }
 
     const yt = e.target.closest("[data-yt-id]");
-    if (yt) { yt.innerHTML = `<iframe class="yt-iframe" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(yt.dataset.ytId)}?autoplay=1" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`; return; }
+    if (yt && !yt.querySelector("iframe")) {
+      const wrap = yt.querySelector(".yt-thumb-wrap");
+      const iframeHtml = `<iframe class="yt-iframe" src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(yt.dataset.ytId)}?autoplay=1" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
+      if (wrap) wrap.outerHTML = iframeHtml;
+      else yt.innerHTML = iframeHtml;
+      return;
+    }
 
     const vToggle = e.target.closest("[data-voice-toggle]");
     if (vToggle) { handleVoiceToggle(vToggle.dataset.voiceToggle, vToggle.closest(".voice-player")); return; }
@@ -2948,6 +3192,96 @@ function wireEvents() {
       activeVoice.audio.currentTime = (Number(seek.value) / 100) * activeVoice.audio.duration;
     }
   });
+
+  // Desktop double-click on message bubble -> instant Reply!
+  $("message-stream").addEventListener("dblclick", (e) => {
+    if (e.target.closest("a, button, input, video, iframe, .yt-embed, .msg-image, .md-codeblock")) return;
+    const row = e.target.closest(".msg-row[data-msg-id]");
+    if (!row || !state.activeThreadKey) return;
+    const m = state.messagesByThread.get(state.activeThreadKey)?.get(row.dataset.msgId);
+    if (m) {
+      window.getSelection?.()?.removeAllRanges?.();
+      triggerReplyToMessage(m);
+    }
+  });
+
+  // Mobile double-tap & horizontal swipe-right-to-reply (1:1 tracking + smooth spring snapback)
+  let touchGesture = null;
+  let lastTap = { msgId: null, time: 0 };
+  $("message-stream").addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) { touchGesture = null; return; }
+    if (e.target.closest("a, button, input, video, iframe, .yt-embed, .md-codeblock")) { touchGesture = null; return; }
+    const row = e.target.closest(".msg-row[data-msg-id]");
+    if (!row) { touchGesture = null; return; }
+    const t = e.touches[0];
+    touchGesture = {
+      row,
+      cluster: row.querySelector(".msg-cluster"),
+      msgId: row.dataset.msgId,
+      startX: t.clientX,
+      startY: t.clientY,
+      dx: 0,
+      swiping: false,
+      moved: false
+    };
+  }, { passive: true });
+
+  $("message-stream").addEventListener("touchmove", (e) => {
+    if (!touchGesture || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - touchGesture.startX;
+    const dy = t.clientY - touchGesture.startY;
+    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) touchGesture.moved = true;
+    if (!touchGesture.swiping) {
+      if (dx > 12 && dx > Math.abs(dy) * 1.35) {
+        touchGesture.swiping = true;
+        touchGesture.row.classList.add("swiping");
+      } else if (Math.abs(dy) > 12) {
+        touchGesture = null;
+        return;
+      }
+    }
+    if (touchGesture.swiping && touchGesture.cluster) {
+      touchGesture.dx = Math.max(0, dx);
+      const damped = Math.min(68, touchGesture.dx * 0.62);
+      touchGesture.cluster.style.transform = `translateX(${damped}px)`;
+    }
+  }, { passive: true });
+
+  const finishTouchGesture = (cancelled) => {
+    if (!touchGesture) return;
+    const g = touchGesture;
+    touchGesture = null;
+    if (g.swiping) {
+      g.row.classList.remove("swiping");
+      if (g.cluster) g.cluster.style.transform = "";
+      if (!cancelled && g.dx >= 52 && state.activeThreadKey) {
+        const m = state.messagesByThread.get(state.activeThreadKey)?.get(g.msgId);
+        if (m) {
+          navigator.vibrate?.(12);
+          triggerReplyToMessage(m);
+        }
+      }
+      return;
+    }
+    if (!cancelled && !g.moved && state.activeThreadKey) {
+      const now = Date.now();
+      if (lastTap.msgId === g.msgId && now - lastTap.time < 320) {
+        lastTap = { msgId: null, time: 0 };
+        const m = state.messagesByThread.get(state.activeThreadKey)?.get(g.msgId);
+        if (m) triggerReplyToMessage(m);
+      } else {
+        lastTap = { msgId: g.msgId, time: now };
+      }
+    }
+  };
+  $("message-stream").addEventListener("touchend", () => finishTouchGesture(false), { passive: true });
+  $("message-stream").addEventListener("touchcancel", () => finishTouchGesture(true), { passive: true });
+
+  // Cancel programmatic scroll glide immediately when the user scrolls manually
+  $("message-scroll").addEventListener("wheel", cancelSmoothScroll, { passive: true });
+  $("message-scroll").addEventListener("touchstart", cancelSmoothScroll, { passive: true });
+  $("message-scroll").addEventListener("pointerdown", cancelSmoothScroll, { passive: true });
 
   $("message-scroll").addEventListener("scroll", () => {
     if (isNearBottom()) { state.unreadWhileScrolled = 0; if (state.activeThreadKey) markThreadRead(state.activeThreadKey, true); }
@@ -3101,6 +3435,7 @@ function wireEvents() {
     if (state.prefs.sound !== "off") playTone("receive", state.prefs.sound);
   }));
   document.querySelectorAll("#hub-density-seg .hub-seg-btn").forEach((b) => b.addEventListener("click", () => setDensity(b.dataset.density)));
+  $("hub-toggle-blur").addEventListener("click", togglePrivacyBlur);
   $("hub-toggle-stealth").addEventListener("click", () => { state.prefs.stealthTitle = !state.prefs.stealthTitle; savePrefs(state.prefs); updateHubRightPane(); updateDocumentTitle(); });
   $("hub-toggle-invisible").addEventListener("click", () => { state.prefs.invisible = !state.prefs.invisible; savePrefs(state.prefs); updateHubRightPane(); toast(state.prefs.invisible ? "Hidden from Online list" : "Visible in Online list"); });
   $("hub-toggle-enter").addEventListener("click", () => { state.prefs.enterToSend = !state.prefs.enterToSend; savePrefs(state.prefs); updateHubRightPane(); });
@@ -3112,9 +3447,14 @@ function wireEvents() {
   $("modal-overlay").addEventListener("click", (e) => { if (e.target === $("modal-overlay")) closeModal(); });
   $("lightbox").addEventListener("click", (e) => { if (e.target === $("lightbox") || e.target === $("lightbox-close")) closeLightbox(); });
   document.addEventListener("click", (e) => {
-    if (!$("popover-menu").hidden && !e.target.closest("#popover-menu") && !e.target.closest("[data-act-react]") && !e.target.closest("[data-act-menu]")) hidePopover();
-    if (state.emojiOpen && !e.target.closest("#emoji-picker") && !e.target.closest("#btn-emoji-picker")) closeEmojiPicker();
-    if (state.shortcodeActive && !e.target.closest("#shortcode-popup") && !e.target.closest("#composer-input")) closeShortcodePopup();
+    const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+    const inEl = (id) => {
+      const el = $(id);
+      return !!el && (path.includes(el) || !!e.target?.closest?.(`#${id}`));
+    };
+    if (!$("popover-menu").hidden && !inEl("popover-menu") && !e.target?.closest?.("[data-act-react]") && !e.target?.closest?.("[data-act-menu]")) hidePopover();
+    if (state.emojiOpen && !inEl("emoji-picker") && !inEl("btn-emoji-picker")) closeEmojiPicker();
+    if (state.shortcodeActive && !inEl("shortcode-popup") && !inEl("composer-input")) closeShortcodePopup();
   });
 
   // Global Hotkeys + Type-Anywhere Auto-Focus!
@@ -3139,6 +3479,7 @@ function wireEvents() {
     if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); openHub("quick"); return; }
     if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); openInchatSearch(); return; }
     if (mod && e.shiftKey && e.key.toLowerCase() === "a") { e.preventDefault(); state.mode === "admin" ? lockAdminMode() : openAdminModal(); return; }
+    if (mod && e.shiftKey && e.key.toLowerCase() === "p") { e.preventDefault(); togglePrivacyBlur(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === "b") { e.preventDefault(); state.prefs.sidebarCollapsed = !state.prefs.sidebarCollapsed; savePrefs(state.prefs); applyPrefsToDom(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); createNewAdminThread(); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === "p") { e.preventDefault(); openProfileModal(); return; }
@@ -3199,6 +3540,7 @@ async function init() {
     renderTopbar();
     renderFooter();
     if (state.hubOpen && state.hubTab === "relays") renderHubItems();
+    if (s.connected > 0 && state.retryOutbox.size > 0) flushRetryOutbox();
   });
 
   pool.connect();
