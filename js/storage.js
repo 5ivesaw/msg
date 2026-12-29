@@ -1,6 +1,6 @@
 // Local session persistence, portable accounts, friends, saved messages, themes, and image compression
 
-import { generateKeypair, randomId } from "./crypto.js?v=3005";
+import { generateKeypair, randomId } from "./crypto.js?v=3006";
 
 const KEYS = {
   guest: "5msg_guest_v2",
@@ -32,6 +32,7 @@ function writeUiCookie(prefs) {
       enterToSend: prefs.enterToSend !== false,
       notifyDiscord: prefs.notifyDiscord !== false,
       silentDefault: !!prefs.silentDefault,
+      minimalMode: !!prefs.minimalMode,
       invisible: !!prefs.invisible,
       sidebarCollapsed: !!prefs.sidebarCollapsed,
       prefsUpdatedAt: prefs.prefsUpdatedAt || Date.now()
@@ -56,6 +57,8 @@ export function saveCustomStickers(list) {
 export const THEMES = [
   { id: "obsidian", name: "Obsidian Mist", sub: "Default · Slate glass", swatch: "#6d8dff" },
   { id: "claude", name: "Claude Warm", sub: "Charcoal & terracotta", swatch: "#d97757" },
+  { id: "sketch", name: "Sketch Ink", sub: "Minimal · Hand-drawn dark", swatch: "#e2e8f0" },
+  { id: "paper", name: "Paper Sketch", sub: "Minimal · Hand-drawn light", swatch: "#18181b" },
   { id: "emerald", name: "Emerald Noir", sub: "Deep pine & mint", swatch: "#10b981" },
   { id: "amethyst", name: "Amethyst Dusk", sub: "Midnight violet glow", swatch: "#9b8afb" },
   { id: "pitch", name: "Pure Pitch", sub: "OLED monochrome", swatch: "#e5e7eb" },
@@ -208,6 +211,7 @@ export function loadPrefs() {
     notifyDiscord: true,
     enterToSend: true,
     silentDefault: false, // LINE Labs: default to silent messages
+    minimalMode: false,   // Ultra-minimal distraction-free mode
     stealthTitle: false,
     privacyBlur: false,
     invisible: false,

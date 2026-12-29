@@ -4,7 +4,7 @@
 export const APP_CONFIG = {
   appName: "Msg",
   version: "3.0.0",
-  build: 3005,
+  build: 3006,
   siteUrl: "https://5ivesaw.github.io/msg",
   defaultAdminName: "5ivesaw",
 

@@ -19,6 +19,7 @@
           if (p.theme) document.documentElement.dataset.theme = p.theme;
           if (p.density) document.documentElement.dataset.density = p.density;
           if (p.privacyBlur) document.documentElement.classList.add("privacy-blur");
+          if (p.minimalMode) document.documentElement.classList.add("minimal-mode");
         }
       } catch(e) {}
     })();
@@ -28,7 +29,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111520'/%3E%3Cpath d='M16 6l2.3 7L25 15.3l-6.7 2.3L16 24.5l-2.3-6.9L7 15.3l6.7-2.3z' fill='%236d8dff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css?v=3005" />
+  <link rel="stylesheet" href="styles.css?v=3006" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -250,6 +251,10 @@
             <span>Notes</span>
             <span id="cv-notes-count" class="cv-count" hidden>0</span>
           </button>
+          <button class="cv-tab" data-cview="code" type="button" role="tab">
+            <span>Code</span>
+            <span id="cv-code-live" class="online-mini-dot" hidden></span>
+          </button>
         </div>
         <div class="chat-view-right">
           <button id="btn-open-ladder" class="cv-action-btn" type="button" title="Start Amidakuji Ladder Shuffle game in this chat">
@@ -319,6 +324,9 @@
           <!-- Per-Chat Bulletin Board (Notes) View -->
           <div id="notes-view" class="sub-view" hidden></div>
 
+          <!-- Per-Chat Real-Time Multiplayer Collaborative Code Workspace (PC & Mobile!) -->
+          <div id="code-view" class="sub-view code-sub-view" hidden></div>
+
           <!-- Composer Dock (Scroll-to-bottom & pickers anchor dynamically to its top!) -->
           <div class="composer-dock" id="composer-dock">
             <!-- Dynamically positioned Scroll-to-Bottom Button (never overlaps composer or reply bars!) -->
@@ -345,10 +353,11 @@
               </div>
             </div>
 
-            <!-- Unified Emoji / Stickers / 6-Layer Collage Picker -->
+            <!-- Unified Emoji / GIFs / Stickers / 6-Layer Collage Picker -->
             <div id="emoji-picker" class="emoji-picker" hidden>
               <div class="ep-mode-tabs">
                 <button class="ep-mode-btn active" data-ep-mode="emoji" type="button">Emoji</button>
+                <button class="ep-mode-btn" data-ep-mode="gifs" type="button">GIFs</button>
                 <button class="ep-mode-btn" data-ep-mode="stickers" type="button">Stickers</button>
                 <button class="ep-mode-btn" data-ep-mode="collage" type="button">Collage <span id="collage-count-badge">0/6</span></button>
               </div>
@@ -359,9 +368,21 @@
                 <div id="ep-cats" class="ep-cats"></div>
                 <div id="ep-grid" class="ep-grid"></div>
               </div>
+              <div id="ep-pane-gifs" class="ep-pane" hidden>
+                <div class="ep-head">
+                  <input id="gif-search" type="search" name="gif_q" autocomplete="off" data-lpignore="true" data-1p-ignore="true" readonly placeholder="Search GIPHY GIFs (cats, meme, anime…)" />
+                </div>
+                <div class="ep-cats" id="gif-cats"></div>
+                <div class="gif-grid" id="gif-grid"></div>
+                <div class="ep-attr">Powered by GIPHY</div>
+              </div>
               <div id="ep-pane-stickers" class="ep-pane" hidden>
+                <div class="ep-head">
+                  <input id="stk-search" type="search" name="stk_q" autocomplete="off" data-lpignore="true" data-1p-ignore="true" readonly placeholder="Search GIPHY &amp; animated stickers…" />
+                </div>
                 <div class="ep-cats" id="stk-packs"></div>
                 <div class="stk-grid" id="stk-grid"></div>
+                <div class="ep-attr" id="stk-attr">Powered by GIPHY &amp; Google Noto Animated</div>
                 <input id="custom-sticker-input" type="file" accept="image/png,image/webp,image/gif,image/jpeg" hidden />
               </div>
               <div id="ep-pane-collage" class="ep-pane" hidden>
@@ -447,7 +468,10 @@
               ></textarea>
 
               <div class="composer-actions">
-                <button id="btn-emoji-picker" class="composer-icon-btn" type="button" title="Emoji picker (or type :sob:)">
+                <button id="btn-gif-picker" class="composer-icon-btn gif-key-btn" type="button" title="Search GIPHY GIFs &amp; Stickers">
+                  <span>GIF</span>
+                </button>
+                <button id="btn-emoji-picker" class="composer-icon-btn" type="button" title="Emoji, GIFs &amp; Stickers (or type :sob:)">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.3 2 3.5 2 3.5-2 3.5-2"/><circle cx="9" cy="10" r="0.8" fill="currentColor"/><circle cx="15" cy="10" r="0.8" fill="currentColor"/></svg>
                 </button>
                 <button id="btn-voice-rec" class="composer-icon-btn" type="button" title="Record encrypted voice note">
@@ -597,6 +621,10 @@
           <div class="hub-right-divider"></div>
 
           <div class="hub-opt-group">
+            <button class="hub-switch-row" id="hub-toggle-minimal" type="button" title="Minimalist distraction-free UI (Ctrl+Shift+L)">
+              <span>Minimal Mode</span>
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </button>
             <button class="hub-switch-row" id="hub-toggle-silent" type="button" title="LINE Labs: Send messages silently by default (no sound/alert)">
               <span>Silent Send</span>
               <span class="switch-track"><span class="switch-thumb"></span></span>
@@ -691,6 +719,6 @@
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="js/app.js?v=3005"></script>
+  <script type="module" src="js/app.js?v=3006"></script>
 </body>
 </html>
