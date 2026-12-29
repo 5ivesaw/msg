@@ -3,8 +3,8 @@
 // explicit peer-joined signaling, live Web Audio speaking meters (local + remote),
 // live RTCPeerConnection.getStats() RX/TX telemetry, ICE restart, and live microphone switcher!
 
-import { APP_CONFIG } from "./config.js?v=3007";
-import { computeCallSAS, randomId } from "./crypto.js?v=3007";
+import { APP_CONFIG } from "./config.js?v=3008";
+import { computeCallSAS, randomId } from "./crypto.js?v=3008";
 
 function extractDtlsFingerprint(sdp = "") {
   const m = sdp.match(/a=fingerprint:[^\r\n]+/i);

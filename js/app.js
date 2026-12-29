@@ -1,4 +1,4 @@
-import { APP_CONFIG } from "./config.js?v=3007";
+import { APP_CONFIG } from "./config.js?v=3008";
 import {
   accountKeypairFromCredentials,
   createSignedEvent,
@@ -7,10 +7,10 @@ import {
   randomId,
   unlockAdminVault,
   verifyEventId
-} from "./crypto.js?v=3007";
-import { RelayPool } from "./relay.js?v=3007";
-import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3007";
-import { CallManager } from "./call.js?v=3007";
+} from "./crypto.js?v=3008";
+import { RelayPool } from "./relay.js?v=3008";
+import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3008";
+import { CallManager } from "./call.js?v=3008";
 import {
   EMOJI_CATEGORIES,
   EMOJI_DATA,
@@ -18,9 +18,9 @@ import {
   detectShortcodeAtCursor,
   replaceCompletedShortcodes,
   searchEmojis
-} from "./emoji.js?v=3007";
-import { ICONS, refreshDomIcons } from "./icons.js?v=3007";
-import { escapeHtml, renderMarkdown } from "./markdown.js?v=3007";
+} from "./emoji.js?v=3008";
+import { ICONS, refreshDomIcons } from "./icons.js?v=3008";
+import { escapeHtml, renderMarkdown } from "./markdown.js?v=3008";
 import {
   VoiceRecorder,
   classifyFile,
@@ -31,12 +31,13 @@ import {
   getCachedOEmbed,
   prepareEncryptedMedia,
   resolveMediaObjectUrl
-} from "./media.js?v=3007";
-import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3007";
+} from "./media.js?v=3008";
+import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3008";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
   THEMES,
+  appendTrashSnapshot,
   colorFromString,
   compressImageFile,
   getEffectiveAvatar,
@@ -47,6 +48,7 @@ import {
   loadPrefs,
   loadRememberedAdmin,
   loadThreadMeta,
+  loadTrashLog,
   parseNetworkAvatar,
   randomGuestAlias,
   saveCustomStickers,
@@ -56,9 +58,10 @@ import {
   savePrefs,
   saveRememberedAdmin,
   saveThreadMeta,
+  saveTrashLog,
   serializeAvatarForNetwork,
   wipeGuestSession
-} from "./storage.js?v=3007";
+} from "./storage.js?v=3008";
 import {
   GIF_CATEGORIES,
   STICKER_CATEGORIES,
@@ -69,7 +72,7 @@ import {
   renderStickerImgHtml,
   renderStickerPayloadHtml,
   suggestStickersForText
-} from "./stickers.js?v=3007";
+} from "./stickers.js?v=3008";
 import {
   MOBILE_CODE_KEYS,
   buildExportBundleHtml,
@@ -77,10 +80,10 @@ import {
   computeLineNumbers,
   createStarterProject,
   renderCodePadShell
-} from "./codepad.js?v=3007";
-import { renderQrSvg } from "./qr.js?v=3007";
-import { REAL_GAMES, createLichessMatch, isSafeGameUrl, renderGameInviteHtml } from "./games.js?v=3007";
-import { TRANSLATE_LANGS, recognizeImageText, translateText } from "./ocr.js?v=3007";
+} from "./codepad.js?v=3008";
+import { renderQrSvg } from "./qr.js?v=3008";
+import { REAL_GAMES, createLichessMatch, isSafeGameUrl, renderGameInviteHtml } from "./games.js?v=3008";
+import { TRANSLATE_LANGS, recognizeImageText, translateText } from "./ocr.js?v=3008";
 
 const $ = (id) => document.getElementById(id);
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "🔥", "👀", "🫡"];
@@ -151,6 +154,10 @@ const state = {
   mobileSheetOpen: false,
   lightboxSrc: "",
   lightboxWords: [],
+
+  // Message safety: passive rescued snapshots + sound spam cooldown
+  rescuedSnapshots: new Map(), // msgId -> snapshot before any delete overwrite
+  lastReceiveToneAt: 0,
 
   // Auto-update state
   pendingUpdateBuild: null,
@@ -696,6 +703,7 @@ async function syncAccountVault() {
     pinned: state.threadMeta.pinned,
     titles: state.threadMeta.titles,
     deletedForMe: state.threadMeta.deletedForMe || {},
+    deletedForMeClearedAt: state.threadMeta.deletedForMeClearedAt || 0,
     prefs: {
       theme: state.prefs.theme,
       density: state.prefs.density,
@@ -761,7 +769,14 @@ async function handleAccountVaultEvent(ev) {
   }
   state.threadMeta.pinned = { ...(snap.pinned || {}), ...state.threadMeta.pinned };
   state.threadMeta.titles = { ...(snap.titles || {}), ...state.threadMeta.titles };
-  state.threadMeta.deletedForMe = { ...(snap.deletedForMe || {}), ...(state.threadMeta.deletedForMe || {}) };
+  const localClearAt = state.threadMeta.deletedForMeClearedAt || 0;
+  const vaultClearAt = snap.deletedForMeClearedAt || 0;
+  if (vaultClearAt > localClearAt) {
+    state.threadMeta.deletedForMe = { ...(snap.deletedForMe || {}) };
+    state.threadMeta.deletedForMeClearedAt = vaultClearAt;
+  } else if (!localClearAt || (snap.ts || 0) > localClearAt) {
+    state.threadMeta.deletedForMe = { ...(snap.deletedForMe || {}), ...(state.threadMeta.deletedForMe || {}) };
+  }
   saveThreadMeta(state.threadMeta);
   scheduleUiSync({ sidebar: true, online: true, topbar: true });
 }
@@ -962,6 +977,9 @@ async function handleIncomingEvent(ev) {
     const map = state.messagesByThread.get(key);
     const existing = map?.get(data.id);
     if (existing) {
+      if (!existing.unsent && (existing.text || existing.gif || existing.sticker || existing.game || existing.media)) {
+        state.rescuedSnapshots.set(existing.id, { ...existing });
+      }
       existing.unsent = true;
       existing.unsentBy = data.unsentBy || existing.senderName || peerDisplayName(ev.pubkey);
       existing.text = "";
@@ -1006,6 +1024,16 @@ async function handleIncomingEvent(ev) {
     if (!map) { map = new Map(); state.messagesByThread.set(key, map); }
 
     const msgId = data.id || ev.id;
+    // Keep passive snapshot even if another relay also sends a deleted event or message is hidden locally!
+    if (data.text || data.gif || data.sticker || data.game || data.media) {
+      state.rescuedSnapshots.set(msgId, {
+        id: msgId, threadKey: key, fromPk: ev.pubkey,
+        senderName: data.senderName || peerDisplayName(ev.pubkey),
+        text: data.text || "", media: data.media || null,
+        gif: data.gif || null, sticker: data.sticker || null, game: data.game || null,
+        replyTo: data.replyTo || null, ts
+      });
+    }
     // Skip messages the user explicitly chose "Delete for Me" on
     if (state.threadMeta.deletedForMe?.[msgId]) return;
 
@@ -1051,8 +1079,13 @@ async function handleIncomingEvent(ev) {
       state.presence.set(ev.pubkey, Date.now());
       // Clear peer typing immediately when their message lands!
       state.typing.delete(key);
-      // Silent messages skip sound alert completely!
-      if (!msgObj.silent && !state.threadMeta.muted[key]) playTone("receive", state.prefs.sound);
+      // Anti-spam guard: ONLY play receive sound for genuinely recent live messages (<60s old) with 500ms cooldown!
+      const nowMs = Date.now();
+      const isTrulyRecent = Math.abs(nowMs - msgObj.ts) < 60_000;
+      if (isTrulyRecent && !msgObj.silent && !state.threadMeta.muted[key] && (nowMs - state.lastReceiveToneAt > 500)) {
+        state.lastReceiveToneAt = nowMs;
+        playTone("receive", state.prefs.sound);
+      }
       if (key === state.activeThreadKey && document.visibilityState === "visible") {
         if (isNearBottom()) markThreadRead(key, true);
         else state.unreadWhileScrolled++;
@@ -1521,6 +1554,8 @@ function deleteMessageForMe(msgId, { silentToast = false } = {}) {
   const key = state.activeThreadKey;
   const map = state.messagesByThread.get(key);
   if (!map || !map.has(msgId)) return;
+  const existing = map.get(msgId);
+  if (existing) appendTrashSnapshot(existing);
   if (state.editingMsg?.id === msgId) cancelEdit();
   if (state.kbFocusedMsgId === msgId) clearKbFocus();
   state.selectedMsgIds.delete(msgId);
@@ -1550,6 +1585,8 @@ async function unsendMessage(msgId, { offerUndo = true, silentToast = false } = 
     return null;
   }
   const snapshot = { ...existing };
+  appendTrashSnapshot(snapshot);
+  state.rescuedSnapshots.set(msgId, snapshot);
 
   if (state.editingMsg?.id === msgId) cancelEdit();
   if (state.kbFocusedMsgId === msgId) clearKbFocus();
@@ -1635,11 +1672,8 @@ function setMsgBulkSelected(msgId, selected) {
   }
 }
 
-async function bulkDeleteSelected() {
-  if (!state.selectedMsgIds.size || !state.activeThreadKey) return;
-  const key = state.activeThreadKey;
+async function executeBulkDelete(key, ids) {
   const map = state.messagesByThread.get(key);
-  const ids = Array.from(state.selectedMsgIds);
   clearBulkSelection();
 
   const unsentSnapshots = [];
@@ -1658,15 +1692,186 @@ async function bulkDeleteSelected() {
   const total = unsentSnapshots.length + localCount;
   if (!total) return;
   if (unsentSnapshots.length > 0) {
-    toast(`Deleted ${total} message${total === 1 ? "" : "s"}`, 5000, {
+    toast(`Deleted ${total} message${total === 1 ? "" : "s"}`, 6000, {
       actionLabel: "Undo",
       onAction: async () => {
         for (const snap of unsentSnapshots) await restoreUnsentMessage(snap);
       }
     });
   } else {
-    toast(`Deleted ${total} message${total === 1 ? "" : "s"} for you`);
+    toast(`Hidden ${total} message${total === 1 ? "" : "s"} for you (recoverable in Recover Messages)`);
   }
+}
+
+async function bulkDeleteSelected() {
+  if (!state.selectedMsgIds.size || !state.activeThreadKey) return;
+  const key = state.activeThreadKey;
+  const map = state.messagesByThread.get(key);
+  const ids = Array.from(state.selectedMsgIds);
+  let ownCount = 0, peerCount = 0;
+  for (const mid of ids) {
+    const m = map?.get(mid);
+    if (!m) continue;
+    if (canUnsendMessage(m)) ownCount++;
+    else peerCount++;
+  }
+  // Safety guard: confirm before bulk-deleting > 2 messages or hiding peer messages!
+  if (ids.length > 2 || peerCount > 0) {
+    openModal("Confirm Bulk Delete", `
+      <div class="info-card" style="font-size:13px;color:var(--text-body)">
+        You selected <strong>${ids.length} message${ids.length === 1 ? "" : "s"}</strong>:
+        ${ownCount ? `<div style="margin-top:6px">• <strong>${ownCount}</strong> of your messages will be <strong>unsent</strong> (backed up in Recover Messages)</div>` : ""}
+        ${peerCount ? `<div style="margin-top:4px">• <strong>${peerCount}</strong> peer messages will be <strong>hidden for you only</strong> (can be unhidden anytime)</div>` : ""}
+      </div>
+      <div class="modal-actions">
+        <button id="bd-cancel" class="btn btn-secondary" type="button">Cancel</button>
+        <button id="bd-go" class="btn btn-danger" type="button">Delete ${ids.length} Messages</button>
+      </div>`, (body) => {
+      body.querySelector("#bd-cancel").addEventListener("click", () => { closeModal(); clearBulkSelection(); });
+      body.querySelector("#bd-go").addEventListener("click", () => { closeModal(); executeBulkDelete(key, ids); });
+    });
+    return;
+  }
+  await executeBulkDelete(key, ids);
+}
+
+// ===================== 1-Click Message Recovery (Unhide Deleted-For-Me + Multi-Relay Rescue Scan + Local Trash) =====================
+
+async function unhideAllDeletedForMe() {
+  const count = Object.keys(state.threadMeta.deletedForMe || {}).length;
+  state.threadMeta.deletedForMe = {};
+  state.threadMeta.deletedForMeClearedAt = Date.now();
+  saveThreadMeta(state.threadMeta);
+  syncAccountVault();
+  // Re-subscribe cleanly so relays stream back all unhidden peer messages immediately!
+  setupSubscriptions();
+  toast(count ? `Unhid ${count} hidden messages — restoring from relays…` : "Re-syncing all messages from relays…", 3200);
+}
+
+async function scanAllRelaysForRescuableMessages() {
+  const id = activeIdentity();
+  const ns = APP_CONFIG.tagNamespace;
+  const subId = "msg-rescue-" + randomId(6);
+  const found = new Map();
+
+  // Seed with local persistent trash + in-memory passive snapshots
+  for (const t of loadTrashLog()) found.set(t.id, { ...t, source: "local-trash" });
+  for (const [mid, snap] of state.rescuedSnapshots.entries()) {
+    if (!found.has(mid)) found.set(mid, { ...snap, source: "session-cache" });
+  }
+
+  return new Promise((resolve) => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      pool.unsubscribe(subId);
+      resolve(Array.from(found.values()).sort((a, b) => (a.ts || 0) - (b.ts || 0)));
+    };
+    const timer = setTimeout(finish, 3200);
+
+    pool.subscribe(subId, [
+      { kinds: [APP_CONFIG.kindMessage], "#p": [id.pk], "#t": [ns], limit: 500 },
+      { kinds: [APP_CONFIG.kindMessage], authors: [id.pk], "#t": [ns], limit: 500 }
+    ], {
+      onEvent: async (ev) => {
+        const pTag = getTag(ev, "p");
+        const peerPk = ev.pubkey === id.pk ? pTag : (pTag === id.pk ? ev.pubkey : null);
+        if (!peerPk) return;
+        let data;
+        try { data = await decryptPayload(id.sk, peerPk, ev.content); } catch { return; }
+        if (!data || data.type !== "msg") return;
+        const msgId = data.id || ev.id;
+        const key = (peerPk === id.pk && ev.pubkey === id.pk) ? getKeepThreadKey() : makeThreadKey(peerPk, data.threadId || "main");
+        const currentMap = state.messagesByThread.get(key);
+        const cur = currentMap?.get(msgId);
+        const isMissingOrUnsent = !cur || cur.unsent || !!state.threadMeta.deletedForMe?.[msgId];
+        if (isMissingOrUnsent && (data.text || data.gif || data.sticker || data.game || data.media)) {
+          found.set(msgId, {
+            id: msgId,
+            threadKey: key,
+            fromPk: ev.pubkey,
+            senderName: data.senderName || peerDisplayName(ev.pubkey),
+            text: data.text || "",
+            media: data.media || null,
+            gif: data.gif || null,
+            sticker: data.sticker || null,
+            game: data.game || null,
+            replyTo: data.replyTo || null,
+            ts: data.ts || ev.created_at * 1000,
+            source: state.threadMeta.deletedForMe?.[msgId] ? "hidden-on-relay" : "rescued-from-relay"
+          });
+        }
+      },
+      onEose: (_, count) => {
+        if (count >= Math.max(1, state.relayStatus.connected)) {
+          clearTimeout(timer);
+          setTimeout(finish, 350);
+        }
+      }
+    });
+  });
+}
+
+async function openMessageRecoveryModal() {
+  const hiddenCount = Object.keys(state.threadMeta.deletedForMe || {}).length;
+  openModal("Recover Hidden & Unsent Messages", `
+    <div class="info-card" style="font-size:12.5px;color:var(--text-secondary)">
+      <div><strong>${hiddenCount}</strong> message${hiddenCount === 1 ? "" : "s"} currently hidden locally ("Delete for Me" — including peer messages from any bulk delete).</div>
+      <div style="margin-top:6px">Scanning all ${APP_CONFIG.relays.length} relays &amp; local recovery backup…</div>
+    </div>
+    <div id="rec-results" style="display:flex;flex-direction:column;gap:8px;max-height:320px;overflow-y:auto">
+      <div class="picker-status">Scanning relays for intact &amp; hidden messages…</div>
+    </div>
+    <div class="modal-actions" style="flex-wrap:wrap">
+      <button id="rec-unhide" class="btn btn-primary sm" type="button">Restore All Hidden (${hiddenCount})</button>
+      <button id="rec-copy-all" class="btn btn-secondary sm" type="button" disabled>Copy Rescued Text</button>
+      <button id="rec-republish" class="btn btn-secondary sm" type="button" disabled>Restore Own to Chat</button>
+    </div>`, async (body) => {
+    body.querySelector("#rec-unhide").addEventListener("click", async () => {
+      closeModal();
+      await unhideAllDeletedForMe();
+    });
+
+    const items = await scanAllRelaysForRescuableMessages();
+    const resEl = body.querySelector("#rec-results");
+    if (!resEl) return;
+
+    const myPk = activeIdentity().pk;
+    const myRescuable = items.filter((m) => m.fromPk === myPk);
+    body.querySelector("#rec-copy-all").disabled = items.length === 0;
+    body.querySelector("#rec-republish").disabled = myRescuable.length === 0;
+
+    if (!items.length) {
+      resEl.innerHTML = `<div class="info-card" style="font-size:12.5px;color:var(--text-muted)">
+        No hidden or rescued unsent messages found on relays or local backup.<br/><br/>
+        <strong>Tip:</strong> Any messages sent to 5ivesaw were also copied to your private Discord server channel via webhook — check your Discord channel history too!
+      </div>`;
+    } else {
+      resEl.innerHTML = items.map((m) => `
+        <div class="saved-msg-item">
+          <div class="saved-msg-head">
+            <span><strong>${escapeHtml(m.senderName || peerDisplayName(m.fromPk))}</strong> · ${escapeHtml(m.source === "hidden-on-relay" ? "Hidden (intact on relay)" : (m.source === "rescued-from-relay" ? "Rescued from relay!" : "Local backup"))}</span>
+            <span>${new Date(m.ts).toLocaleString()}</span>
+          </div>
+          <div class="saved-msg-body">${escapeHtml(describeMessagePreview(m))}</div>
+        </div>`).join("");
+    }
+
+    body.querySelector("#rec-copy-all").addEventListener("click", () => {
+      const txt = items.map((m) => `[${new Date(m.ts).toLocaleString()}] ${m.senderName || "?"}: ${describeMessagePreview(m)}`).join("\n");
+      copyText(txt, `Copied ${items.length} recovered messages`);
+    });
+
+    body.querySelector("#rec-republish").addEventListener("click", async () => {
+      closeModal();
+      await unhideAllDeletedForMe();
+      toast(`Restoring ${myRescuable.length} of your messages back to chat…`, 3000);
+      for (const snap of myRescuable) {
+        await restoreUnsentMessage(snap);
+      }
+    });
+  });
 }
 
 async function saveToKeepMemo(msg) {
@@ -3764,6 +3969,7 @@ function renderInspector() {
         <button class="btn btn-secondary" id="insp-friend" type="button">${isFriend(peerPk) ? ICONS.userCheck(14) : ICONS.userPlus(14)}<span>${isFriend(peerPk) ? "Friends" : "Add Friend"}</span></button>
         ${meta.ip ? `<button class="btn btn-secondary" id="insp-copy-ip" type="button">${ICONS.copy(14)}<span>Copy IP Address</span></button>` : ""}
         <button class="btn btn-secondary" id="insp-rename" type="button">${ICONS.edit(14)}<span>Rename Thread</span></button>
+        <button class="btn btn-secondary" id="insp-recover" type="button">${ICONS.refresh(14)}<span>Recover Hidden / Unsent</span></button>
         <button class="btn btn-danger" id="insp-hide" type="button">${ICONS.trash(14)}<span>Hide Locally</span></button>
       </div>`;
 
@@ -3772,6 +3978,7 @@ function renderInspector() {
     $("insp-friend")?.addEventListener("click", () => toggleFriend(peerPk));
     $("insp-copy-ip")?.addEventListener("click", () => copyText(meta.ip, "IP copied"));
     $("insp-rename")?.addEventListener("click", () => openRenameModal(state.activeThreadKey));
+    $("insp-recover")?.addEventListener("click", openMessageRecoveryModal);
     $("insp-hide")?.addEventListener("click", () => hideThread(state.activeThreadKey));
   } else if (peerPk) {
     const name = peerDisplayName(peerPk);
@@ -3803,12 +4010,14 @@ function renderInspector() {
         </div>
         <button class="btn btn-secondary" id="insp-friend" type="button">${isFriend(peerPk) ? ICONS.userCheck(14) : ICONS.userPlus(14)}<span>${isFriend(peerPk) ? "Remove Friend" : "Add Friend"}</span></button>
         <button class="btn btn-secondary" id="insp-copy-chat" type="button">${ICONS.copy(14)}<span>Copy Transcript</span></button>
+        <button class="btn btn-secondary" id="insp-recover" type="button">${ICONS.refresh(14)}<span>Recover Hidden / Unsent</span></button>
       </div>`;
 
     $("insp-vcall")?.addEventListener("click", () => startCallWith(peerPk, false));
     $("insp-vidcall")?.addEventListener("click", () => startCallWith(peerPk, true));
     $("insp-friend")?.addEventListener("click", () => toggleFriend(peerPk));
     $("insp-copy-chat")?.addEventListener("click", () => exportThreadText(state.activeThreadKey));
+    $("insp-recover")?.addEventListener("click", openMessageRecoveryModal);
   }
 }
 
@@ -3868,6 +4077,7 @@ function buildHubItems() {
   let items = [];
   if (state.hubTab === "quick") {
     items = [
+      { iconHtml: ICONS.refresh(15), title: "Recover Hidden & Unsent Messages", meta: `${Object.keys(state.threadMeta.deletedForMe || {}).length} hidden · Scan relays`, star: true, run: () => { closeHub(); openMessageRecoveryModal(); } },
       { iconHtml: ICONS.code(15), title: "Multiplayer Code Workspace", meta: "Live HTML/CSS/JS + Commits", star: true, run: () => { closeHub(); setChatView("code"); } },
       { iconHtml: ICONS.keep(15), title: "Keep Memo (Personal Cloud Locker)", meta: "Notes, links & files", kbd: "Ctrl+0", star: true, run: () => { closeHub(); openKeepMemo(); } },
       { iconHtml: ICONS.qr(15), title: "My QR Code & Add Friend by ID", meta: "No phone number needed", star: true, run: () => { closeHub(); openQrConnectModal(); } },
@@ -5228,7 +5438,8 @@ function wireEvents() {
   });
   window.addEventListener("pointermove", (e) => {
     if (!shiftDrag) return;
-    if (!shiftDrag.active && Math.abs(e.clientY - shiftDrag.startY) > 10) {
+    if (!e.shiftKey) { shiftDrag = null; return; }
+    if (!shiftDrag.active && Math.abs(e.clientY - shiftDrag.startY) > 14) {
       shiftDrag.active = true;
       window.getSelection?.()?.removeAllRanges?.();
     }
@@ -5557,8 +5768,9 @@ function wireEvents() {
       if (e.key === "Tab" || e.key === "Enter") { e.preventDefault(); applyShortcodeSelection(sc.idx); return; }
       if (e.key === "Escape") { e.preventDefault(); closeShortcodePopup(); return; }
     }
-    // Friend's shortcut: Shift + Backspace on empty composer pops last sent message (or deletes bulk selection)!
+    // Friend's shortcut: Shift + Backspace on empty composer pops ONE last sent message (never key-repeat spam!)
     if (e.key === "Backspace" && e.shiftKey && !mod && !e.altKey) {
+      if (e.repeat) { e.preventDefault(); return; }
       if (state.selectedMsgIds.size > 0) { e.preventDefault(); bulkDeleteSelected(); return; }
       if (!input.value.trim() && !state.editingMsg) { e.preventDefault(); deleteLastOwnMessage(); return; }
     }
@@ -6083,15 +6295,17 @@ function wireEvents() {
       }
     }
 
-    // Friend's Power Shortcuts: Shift + Backspace deletes selected messages OR pops your last sent message!
+    // Friend's Power Shortcuts: Shift + Backspace deletes selected messages OR pops ONE last sent message (never key-repeat!)
     if (!overlayOpen && !inEditable && state.chatView === "chat" && e.key === "Backspace" && e.shiftKey && !mod && !e.altKey) {
       e.preventDefault();
+      if (e.repeat) return;
       if (state.selectedMsgIds.size > 0) bulkDeleteSelected();
       else deleteLastOwnMessage();
       return;
     }
     if (!overlayOpen && !inEditable && state.chatView === "chat" && (e.key === "Backspace" || e.key === "Delete") && state.selectedMsgIds.size > 0) {
       e.preventDefault();
+      if (e.repeat) return;
       bulkDeleteSelected();
       return;
     }
@@ -6185,6 +6399,17 @@ async function init() {
   // Auto-update version checker (fast peer-triggered & polling — zero hard reloads needed!)
   setTimeout(checkForAppUpdate, 4000);
   setInterval(checkForAppUpdate, 20000);
+
+  // If user has >= 3 hidden ("Delete for Me") messages (e.g. after accidental bulk delete), offer 1-click recovery!
+  const hiddenCount = Object.keys(state.threadMeta.deletedForMe || {}).length;
+  if (hiddenCount >= 3) {
+    setTimeout(() => {
+      toast(`${hiddenCount} hidden messages found`, 9000, {
+        actionLabel: "Recover",
+        onAction: () => openMessageRecoveryModal()
+      });
+    }, 1800);
+  }
 }
 
 init();

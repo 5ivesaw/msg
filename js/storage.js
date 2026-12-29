@@ -1,6 +1,6 @@
 // Local session persistence, portable accounts, friends, saved messages, themes, and image compression
 
-import { generateKeypair, randomId } from "./crypto.js?v=3007";
+import { generateKeypair, randomId } from "./crypto.js?v=3008";
 
 const KEYS = {
   guest: "5msg_guest_v2",
@@ -11,7 +11,8 @@ const KEYS = {
   threadMeta: "5msg_thread_meta_v2",
   cache: "5msg_cache_v2",
   orderSeq: "5msg_order_v3",
-  customStickers: "5msg_stickers_v1"
+  customStickers: "5msg_stickers_v1",
+  trash: "5msg_trash_v1"
 };
 
 function readUiCookie() {
@@ -52,6 +53,40 @@ export function saveCustomStickers(list) {
   try {
     localStorage.setItem(KEYS.customStickers, JSON.stringify((list || []).slice(0, 24)));
   } catch {}
+}
+
+export function loadTrashLog() {
+  try {
+    const raw = localStorage.getItem(KEYS.trash);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+
+export function saveTrashLog(list) {
+  try {
+    localStorage.setItem(KEYS.trash, JSON.stringify((list || []).slice(0, 250)));
+  } catch {}
+}
+
+export function appendTrashSnapshot(msgObj) {
+  if (!msgObj || !msgObj.id || msgObj.unsent) return;
+  const list = loadTrashLog().filter((x) => x.id !== msgObj.id);
+  list.unshift({
+    id: msgObj.id,
+    threadKey: msgObj.threadKey,
+    fromPk: msgObj.fromPk,
+    senderName: msgObj.senderName || "",
+    text: msgObj.text || "",
+    gif: msgObj.gif || null,
+    sticker: msgObj.sticker || null,
+    game: msgObj.game || null,
+    media: msgObj.media && !msgObj.media.inlineData ? msgObj.media : null,
+    replyTo: msgObj.replyTo || null,
+    ts: msgObj.ts || Date.now(),
+    deletedAt: Date.now()
+  });
+  saveTrashLog(list);
 }
 
 export const THEMES = [
