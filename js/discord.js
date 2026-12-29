@@ -1,8 +1,8 @@
 // Visitor network/device metadata collector (Admin-only!) + Discord Webhook notifier
 
-import { APP_CONFIG } from "./config.js";
-import { decodeHook } from "./crypto.js";
-import { formatBytes } from "./media.js";
+import { APP_CONFIG } from "./config.js?v=3002";
+import { decodeHook } from "./crypto.js?v=3002";
+import { formatBytes } from "./media.js?v=3002";
 
 let cachedMeta = null;
 

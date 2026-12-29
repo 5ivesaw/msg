@@ -1,9 +1,9 @@
 // Client-side AES-256-GCM Encrypted Media (Images, GIFs, Videos, Voice Notes, Files)
 // + Blossom BUD-02 Uploader + Real Voice Recorder + Rich Link Embeds
 
-import { APP_CONFIG } from "./config.js";
-import { createSignedEvent, decryptMediaBytes, encryptMediaBytes, toBase64 } from "./crypto.js";
-import { compressImageFile } from "./storage.js";
+import { APP_CONFIG } from "./config.js?v=3002";
+import { createSignedEvent, decryptMediaBytes, encryptMediaBytes, toBase64 } from "./crypto.js?v=3002";
+import { compressImageFile } from "./storage.js?v=3002";
 
 // Cache decrypted blob URLs by encrypted URL or media ID so media never re-downloads
 const decryptedUrlCache = new Map();

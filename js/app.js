@@ -1,4 +1,4 @@
-import { APP_CONFIG } from "./config.js";
+import { APP_CONFIG } from "./config.js?v=3002";
 import {
   accountKeypairFromCredentials,
   createSignedEvent,
@@ -7,19 +7,19 @@ import {
   randomId,
   unlockAdminVault,
   verifyEventId
-} from "./crypto.js";
-import { RelayPool } from "./relay.js";
-import { collectVisitorMeta, sendDiscordNotification } from "./discord.js";
-import { CallManager } from "./call.js";
+} from "./crypto.js?v=3002";
+import { RelayPool } from "./relay.js?v=3002";
+import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3002";
+import { CallManager } from "./call.js?v=3002";
 import {
   EMOJI_CATEGORIES,
   EMOJI_DATA,
   detectShortcodeAtCursor,
   replaceCompletedShortcodes,
   searchEmojis
-} from "./emoji.js";
-import { ICONS } from "./icons.js";
-import { escapeHtml, renderMarkdown } from "./markdown.js";
+} from "./emoji.js?v=3002";
+import { ICONS } from "./icons.js?v=3002";
+import { escapeHtml, renderMarkdown } from "./markdown.js?v=3002";
 import {
   VoiceRecorder,
   classifyFile,
@@ -28,8 +28,8 @@ import {
   getCachedMediaUrl,
   prepareEncryptedMedia,
   resolveMediaObjectUrl
-} from "./media.js";
-import { playTone, startRingtone, stopRingtone } from "./sound.js";
+} from "./media.js?v=3002";
+import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3002";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
@@ -53,7 +53,7 @@ import {
   saveThreadMeta,
   serializeAvatarForNetwork,
   wipeGuestSession
-} from "./storage.js";
+} from "./storage.js?v=3002";
 
 const $ = (id) => document.getElementById(id);
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "🔥", "👀", "🫡"];
