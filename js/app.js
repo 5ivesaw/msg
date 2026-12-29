@@ -1,4 +1,4 @@
-import { APP_CONFIG } from "./config.js?v=3003";
+import { APP_CONFIG } from "./config.js?v=3004";
 import {
   accountKeypairFromCredentials,
   createSignedEvent,
@@ -7,10 +7,10 @@ import {
   randomId,
   unlockAdminVault,
   verifyEventId
-} from "./crypto.js?v=3003";
-import { RelayPool } from "./relay.js?v=3003";
-import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3003";
-import { CallManager } from "./call.js?v=3003";
+} from "./crypto.js?v=3004";
+import { RelayPool } from "./relay.js?v=3004";
+import { collectVisitorMeta, sendDiscordNotification } from "./discord.js?v=3004";
+import { CallManager } from "./call.js?v=3004";
 import {
   EMOJI_CATEGORIES,
   EMOJI_DATA,
@@ -18,9 +18,9 @@ import {
   detectShortcodeAtCursor,
   replaceCompletedShortcodes,
   searchEmojis
-} from "./emoji.js?v=3003";
-import { ICONS } from "./icons.js?v=3003";
-import { escapeHtml, renderMarkdown } from "./markdown.js?v=3003";
+} from "./emoji.js?v=3004";
+import { ICONS } from "./icons.js?v=3004";
+import { escapeHtml, renderMarkdown } from "./markdown.js?v=3004";
 import {
   VoiceRecorder,
   classifyFile,
@@ -31,8 +31,8 @@ import {
   getCachedOEmbed,
   prepareEncryptedMedia,
   resolveMediaObjectUrl
-} from "./media.js?v=3003";
-import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3003";
+} from "./media.js?v=3004";
+import { playTone, startRingtone, stopRingtone } from "./sound.js?v=3004";
 import {
   AVATAR_COLORS,
   AVATAR_EMOJIS,
@@ -56,7 +56,7 @@ import {
   saveThreadMeta,
   serializeAvatarForNetwork,
   wipeGuestSession
-} from "./storage.js?v=3003";
+} from "./storage.js?v=3004";
 
 const $ = (id) => document.getElementById(id);
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "🔥", "👀", "🫡"];
@@ -99,10 +99,13 @@ const state = {
   emojiCatsRendered: false,
   shortcodeActive: null, // { query, start, end, matches, idx }
 
-  // Per-thread drafts, unread divider & Baileys-style delivery retry outbox
+  // Per-thread drafts, unread divider, keyboard focus & Baileys-style delivery retry outbox
   drafts: new Map(), // threadKey -> unsent draft text
   retryOutbox: new Map(), // msgId -> { event, msgObj, retries }
   unreadDividerBeforeId: null,
+  kbFocusedMsgId: null,
+  preEditDraft: "",
+  mobileSheetOpen: false,
 
   // Auto-update state
   pendingUpdateBuild: null,
@@ -187,10 +190,41 @@ function assignMessageSeq(threadKey, msgId, ts, isLiveArrival) {
   return seq;
 }
 
+// Dirty-flagged sorted thread message cache (eliminates redundant O(N log N) re-sorts!)
+const sortedMsgsCache = new Map();
+function invalidateThreadSort(threadKey) {
+  if (threadKey) sortedMsgsCache.delete(threadKey);
+  else sortedMsgsCache.clear();
+}
+
 function getThreadMessages(threadKey) {
+  const cached = sortedMsgsCache.get(threadKey);
+  if (cached) return cached;
   const m = state.messagesByThread.get(threadKey);
   if (!m) return [];
-  return Array.from(m.values()).sort((a, b) => (a.seq - b.seq) || (a.ts - b.ts) || a.id.localeCompare(b.id));
+  const sorted = Array.from(m.values()).sort((a, b) => (a.seq - b.seq) || (a.ts - b.ts) || a.id.localeCompare(b.id));
+  sortedMsgsCache.set(threadKey, sorted);
+  return sorted;
+}
+
+// Coalesced rAF UI sync (prevents 100s of redundant DOM updates during history/lobby bursts!)
+let uiSyncRaf = null;
+const uiSyncFlags = { sidebar: false, online: false, topbar: false, unread: false, context: false };
+function scheduleUiSync(flags = { sidebar: true, topbar: true, unread: true }) {
+  for (const k of Object.keys(flags)) {
+    if (flags[k]) uiSyncFlags[k] = true;
+  }
+  if (uiSyncRaf !== null) return;
+  uiSyncRaf = requestAnimationFrame(() => {
+    uiSyncRaf = null;
+    const f = { ...uiSyncFlags };
+    uiSyncFlags.sidebar = uiSyncFlags.online = uiSyncFlags.topbar = uiSyncFlags.unread = uiSyncFlags.context = false;
+    if (f.unread) updateUnreadTotals();
+    if (f.sidebar) renderSidebar();
+    if (f.online) renderOnlineAndFriends();
+    if (f.topbar) renderTopbar();
+    if (f.context) renderContextStrip();
+  });
 }
 
 // ===================== Helpers =====================
@@ -289,18 +323,37 @@ function getAvatarForPubkey(pk) {
   return { kind: "monogram", value: (name[0] || "A").toUpperCase(), color: pk === APP_CONFIG.adminPubkey ? "#6d8dff" : colorFromString(pk) };
 }
 
-function toast(text, duration = 2300) {
+function toast(text, duration = 2300, opts = null) {
   const stack = $("toast-stack");
   const el = document.createElement("div");
-  el.className = "toast";
-  el.textContent = text;
-  stack.appendChild(el);
-  setTimeout(() => {
+  el.className = `toast${opts?.actionLabel ? " interactive" : ""}`;
+  const span = document.createElement("span");
+  span.textContent = text;
+  el.appendChild(span);
+
+  let dismissed = false;
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
     el.style.opacity = "0";
     el.style.transform = "translateY(6px)";
     el.style.transition = "all 180ms ease";
     setTimeout(() => el.remove(), 200);
-  }, duration);
+  };
+
+  if (opts?.actionLabel && typeof opts.onAction === "function") {
+    const btn = document.createElement("button");
+    btn.className = "toast-action";
+    btn.type = "button";
+    btn.textContent = opts.actionLabel;
+    btn.addEventListener("click", () => {
+      dismiss();
+      opts.onAction();
+    });
+    el.appendChild(btn);
+  }
+  stack.appendChild(el);
+  setTimeout(dismiss, duration);
 }
 
 function copyText(str, label = "Copied") {
@@ -399,13 +452,21 @@ function ensureKnownThread(peerPk, threadId, title, ts) {
   return key;
 }
 
-function persistLocalCache() {
+// Debounced local cache persistence (NEVER blocks main thread on every event or during 500-event sync!)
+let persistCacheTimer = null;
+function flushLocalCacheNow() {
+  if (persistCacheTimer) { clearTimeout(persistCacheTimer); persistCacheTimer = null; }
   if (state.mode !== "guest") return;
   const out = {};
   for (const [key] of state.messagesByThread.entries()) {
     out[key] = getThreadMessages(key).slice(-100);
   }
   saveMessageCache(out);
+}
+function persistLocalCache() {
+  if (state.mode !== "guest") return;
+  if (persistCacheTimer) return;
+  persistCacheTimer = setTimeout(flushLocalCacheNow, 1200);
 }
 
 function hydrateGuestCache() {
@@ -420,6 +481,7 @@ function hydrateGuestCache() {
       map.set(m.id, m);
     }
     state.messagesByThread.set(key, map);
+    invalidateThreadSort(key);
   }
 }
 
@@ -536,9 +598,7 @@ async function handleLobbyEvent(ev) {
     updatedAt: Math.max(prev.updatedAt || 0, Date.now())
   });
 
-  renderOnlineAndFriends();
-  renderSidebar();
-  renderTopbar();
+  scheduleUiSync({ online: true, sidebar: true, topbar: true });
   if (state.hubOpen && state.hubTab === "online") renderHubItems();
 }
 
@@ -662,8 +722,9 @@ async function handleIncomingEvent(ev) {
     const map = state.messagesByThread.get(key);
     if (map && map.has(data.id)) {
       map.delete(data.id);
+      invalidateThreadSort(key);
       if (state.mode === "guest") persistLocalCache();
-      renderSidebar();
+      scheduleUiSync({ sidebar: true, unread: true });
       if (key === state.activeThreadKey) removeMessageNodeSmooth(data.id);
     }
     return;
@@ -718,6 +779,7 @@ async function handleIncomingEvent(ev) {
       status: "delivered"
     };
     map.set(msgId, msgObj);
+    invalidateThreadSort(key);
 
     if (state.mode === "guest") persistLocalCache();
     if (state.mode === "admin" && !state.activeThreadKey) {
@@ -735,12 +797,9 @@ async function handleIncomingEvent(ev) {
       }
     }
 
-    updateUnreadTotals();
-    renderSidebar();
+    scheduleUiSync({ unread: true, sidebar: true, topbar: key === state.activeThreadKey, context: key === state.activeThreadKey });
 
     if (key === state.activeThreadKey) {
-      renderTopbar();
-      renderContextStrip();
       renderTyping();
       if (prevMsg) {
         // Patch ONLY this single message in place — ZERO flicker!
@@ -784,11 +843,15 @@ async function handleIncomingEphemeral(ev) {
 
   if (data.type === "typing" && data.threadId) {
     const key = makeThreadKey(ev.pubkey, data.threadId);
-    state.typing.set(key, { name: data.name || peerDisplayName(ev.pubkey), untilMs: Date.now() + 4200 });
+    if (data.state === "paused") {
+      state.typing.delete(key);
+    } else {
+      const kind = data.state === "recording" ? "recording" : "composing";
+      state.typing.set(key, { name: data.name || peerDisplayName(ev.pubkey), kind, untilMs: Date.now() + 4500 });
+      setTimeout(() => { renderTyping(); scheduleUiSync({ topbar: true, sidebar: true }); }, 4650);
+    }
     renderTyping();
-    renderTopbar();
-    renderSidebar();
-    setTimeout(() => { renderTyping(); renderTopbar(); renderSidebar(); }, 4400);
+    scheduleUiSync({ topbar: true, sidebar: true });
   } else if (data.type === "read" && data.threadId) {
     const key = makeThreadKey(ev.pubkey, data.threadId);
     const prev = state.readReceipts.get(key) || 0;
@@ -797,7 +860,7 @@ async function handleIncomingEphemeral(ev) {
       if (key === state.activeThreadKey) patchAllSeenTicks(key);
     }
   } else if (data.type === "ping") {
-    renderSidebar(); renderTopbar(); renderContextStrip();
+    scheduleUiSync({ sidebar: true, topbar: true, context: true });
   }
 }
 
@@ -927,14 +990,20 @@ async function sendMessage(rawText, overrideMedia = null) {
     status: "sending"
   };
   map.set(msgId, msgObj);
+  invalidateThreadSort(key);
   state.threadMeta.lastRead[key] = ts;
   saveThreadMeta(state.threadMeta);
   if (state.mode === "guest") persistLocalCache();
 
   playTone("send", state.prefs.sound);
-  renderSidebar();
-  // Smooth FLIP append ONLY this 1 node — ZERO flicker!
+  scheduleUiSync({ sidebar: true });
+  // Smooth GPU append ONLY this 1 node — ZERO flicker!
   appendMessageSmooth(msgObj, { forceScroll: true });
+  // Baileys-style explicit paused presence right after send
+  if (Date.now() - state.lastTypingSentAt < 4500) {
+    state.lastTypingSentAt = 0;
+    sendThreadEphemeral(key, { type: "typing", state: "paused" });
+  }
 
   // Publish to relays IMMEDIATELY without waiting on GeoIP or Discord!
   const isToAdmin = state.mode === "guest" && peerPk === APP_CONFIG.adminPubkey;
@@ -1059,29 +1128,109 @@ async function commitEditMessage(threadKey, msgId, newText) {
 }
 
 function startEditMessage(msg) {
+  if (!state.editingMsg) state.preEditDraft = $("composer-input").value;
   state.editingMsg = { id: msg.id, threadKey: msg.threadKey, text: msg.text };
   state.replyTarget = null;
-  $("composer-input").value = msg.text;
-  autoResizeComposer(); updateSendButton(); renderStaging();
-  $("composer-input").focus();
+  clearKbFocus();
+  const inp = $("composer-input");
+  inp.value = msg.text;
+  autoResizeComposer(true); updateSendButton(); renderStaging();
+  inp.focus();
+  inp.selectionStart = inp.selectionEnd = inp.value.length;
+  const el = dom.nodes.get(msg.id);
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    el.classList.remove("pulse-highlight");
+    void el.offsetWidth;
+    el.classList.add("pulse-highlight");
+    setTimeout(() => el.classList.remove("pulse-highlight"), 800);
+  }
+}
+
+function editPreviousOwnMessage() {
+  if (!state.activeThreadKey) return false;
+  const msgs = getThreadMessages(state.activeThreadKey);
+  const myPk = activeIdentity().pk;
+  let startIdx = msgs.length - 1;
+  if (state.editingMsg) {
+    const curIdx = msgs.findIndex((m) => m.id === state.editingMsg.id);
+    if (curIdx > 0) startIdx = curIdx - 1;
+    else return false;
+  }
+  for (let i = startIdx; i >= 0; i--) {
+    if (msgs[i].fromPk === myPk && msgs[i].text) {
+      startEditMessage(msgs[i]);
+      return true;
+    }
+  }
+  return false;
 }
 
 function cancelEdit() {
+  const restore = state.preEditDraft || "";
   state.editingMsg = null;
-  $("composer-input").value = "";
-  autoResizeComposer(); updateSendButton(); renderStaging();
+  state.preEditDraft = "";
+  $("composer-input").value = restore;
+  autoResizeComposer(true); updateSendButton(); renderStaging();
 }
 
-async function unsendMessage(msgId) {
+async function restoreUnsentMessage(snapshot) {
+  if (!snapshot) return;
+  const key = snapshot.threadKey;
+  const { peerPk, threadId } = parseThreadKey(key);
+  const id = activeIdentity();
+  let map = state.messagesByThread.get(key);
+  if (!map) { map = new Map(); state.messagesByThread.set(key, map); }
+  const restored = { ...snapshot, status: "sending" };
+  map.set(restored.id, restored);
+  invalidateThreadSort(key);
+  if (state.mode === "guest") persistLocalCache();
+  scheduleUiSync({ sidebar: true });
+  if (key === state.activeThreadKey) rebuildMessageStream(false);
+  toast("Message restored");
+  try {
+    const ct = await encryptPayload(id.sk, peerPk, {
+      v: 2, type: "msg", id: restored.id, threadId, threadTitle: getThreadTitle(key),
+      senderName: id.name, text: restored.text, media: restored.media || null,
+      replyTo: restored.replyTo || null, ts: restored.ts, editedAt: restored.editedAt || null
+    });
+    const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
+      ["d", "5m:" + restored.id], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
+    ]);
+    const res = await pool.publish(ev, { waitAck: true, timeoutMs: 4500 });
+    restored.status = res.ok ? "delivered" : "failed";
+    patchMessageNode(restored);
+  } catch {}
+}
+
+async function unsendMessage(msgId, { offerUndo = true } = {}) {
   if (!state.activeThreadKey) return;
   const key = state.activeThreadKey;
   const { peerPk, threadId } = parseThreadKey(key);
   const id = activeIdentity();
-  state.messagesByThread.get(key)?.delete(msgId);
+  const map = state.messagesByThread.get(key);
+  const existing = map?.get(msgId);
+  if (!existing || existing.fromPk !== id.pk) return;
+  const snapshot = { ...existing };
+
+  if (state.editingMsg?.id === msgId) cancelEdit();
+  if (state.kbFocusedMsgId === msgId) clearKbFocus();
+
+  map.delete(msgId);
+  invalidateThreadSort(key);
   if (state.mode === "guest") persistLocalCache();
-  renderSidebar();
+  scheduleUiSync({ sidebar: true });
   removeMessageNodeSmooth(msgId);
-  toast("Message unsent");
+
+  if (offerUndo) {
+    toast("Message deleted", 4500, {
+      actionLabel: "Undo",
+      onAction: () => restoreUnsentMessage(snapshot)
+    });
+  } else {
+    toast("Message deleted");
+  }
+
   try {
     const ct = await encryptPayload(id.sk, peerPk, { v: 2, type: "deleted", id: msgId, threadId, ts: Date.now() });
     const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
@@ -1089,6 +1238,73 @@ async function unsendMessage(msgId) {
     ]);
     await pool.publish(ev, { waitAck: false });
   } catch {}
+}
+
+function markUnreadFromMessage(threadKey, msg) {
+  if (!threadKey || !msg) return;
+  state.threadMeta.lastRead[threadKey] = Math.max(0, msg.ts - 1);
+  saveThreadMeta(state.threadMeta);
+  state.unreadDividerBeforeId = msg.id;
+  updateUnreadTotals();
+  renderSidebar(true);
+  if (threadKey === state.activeThreadKey) {
+    rebuildMessageStream(false);
+    jumpToMessage(msg.id);
+  }
+  toast("Marked unread from here");
+}
+
+function toggleThreadUnread(threadKey) {
+  const unread = countThreadUnread(threadKey);
+  if (unread > 0) {
+    markThreadRead(threadKey, true);
+    toast("Marked as read");
+  } else {
+    const msgs = getThreadMessages(threadKey);
+    const myPk = activeIdentity().pk;
+    const lastIncoming = [...msgs].reverse().find((m) => m.fromPk !== myPk);
+    if (!lastIncoming) { toast("No incoming messages to mark unread"); return; }
+    markUnreadFromMessage(threadKey, lastIncoming);
+  }
+}
+
+async function forwardMessageToThread(targetKey, msg) {
+  if (!targetKey || !msg) return;
+  const { peerPk, threadId } = parseThreadKey(targetKey);
+  const id = activeIdentity();
+  const msgId = randomId(16);
+  const ts = Date.now();
+  const fwdText = msg.text || "";
+  const fwdMedia = msg.media ? { ...msg.media } : null;
+  ensureKnownThread(peerPk, threadId, getThreadTitle(targetKey), ts);
+  let map = state.messagesByThread.get(targetKey);
+  if (!map) { map = new Map(); state.messagesByThread.set(targetKey, map); }
+  const seq = assignMessageSeq(targetKey, msgId, ts, true);
+  const msgObj = {
+    id: msgId, threadKey: targetKey, fromPk: id.pk, isAdmin: state.mode === "admin",
+    senderName: id.name, text: fwdText, media: fwdMedia, replyTo: null, ts, seq, status: "sending"
+  };
+  map.set(msgId, msgObj);
+  invalidateThreadSort(targetKey);
+  if (state.mode === "guest") persistLocalCache();
+  selectThread(targetKey);
+  toast(`Forwarded to ${getThreadTitle(targetKey)}`);
+  try {
+    const ct = await encryptPayload(id.sk, peerPk, {
+      v: 2, type: "msg", id: msgId, threadId, threadTitle: getThreadTitle(targetKey),
+      senderName: id.name, senderBio: id.bio || "", text: fwdText, media: fwdMedia, replyTo: null, ts
+    });
+    const ev = await createSignedEvent(id.sk, id.pk, APP_CONFIG.kindMessage, ct, [
+      ["d", "5m:" + msgId], ["p", peerPk], ["t", APP_CONFIG.tagNamespace]
+    ]);
+    const res = await pool.publish(ev, { waitAck: true, timeoutMs: 4500 });
+    msgObj.status = res.ok ? "delivered" : "failed";
+    if (!res.ok) state.retryOutbox.set(msgId, { event: ev, msgObj, retries: 0 });
+    patchMessageNode(msgObj);
+  } catch {
+    msgObj.status = "failed";
+    patchMessageNode(msgObj);
+  }
 }
 
 async function sendReaction(msgId, emoji) {
@@ -1260,6 +1476,7 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
   el.className = `msg-row ${isOut ? "outgoing" : "incoming"}${isGrouped ? " grouped" : ""}${hasNext ? " has-next" : ""}${animate ? " is-entering" : ""}${isHit ? " search-hit" : ""}`;
   el.dataset.msgId = m.id;
   el.innerHTML = `
+    <div class="msg-swipe-ind" aria-hidden="true">${ICONS.reply(14)}</div>
     <div class="msg-compact-head">
       ${renderAvatarHtml(av, "xs")}
       <span class="msg-author" data-user-pk="${escapeHtml(m.fromPk)}">${escapeHtml(author)}</span>
@@ -1277,6 +1494,7 @@ function buildMessageElement(m, { isGrouped = false, hasNext = false, animate = 
         ${(mediaHtml || embedHtml) ? `<div style="display:flex;justify-content:flex-end;margin-top:4px">${inlineMeta}</div>` : ""}
       </div>
       <div class="msg-side-actions">
+        ${isOut ? `<button class="side-act-btn quick-del" type="button" data-act-quick-del="${escapeHtml(m.id)}" title="Delete instantly (Shift+Click)">${ICONS.trash(14)}</button>` : ""}
         <button class="side-act-btn" type="button" data-act-react="${escapeHtml(m.id)}" title="React">${ICONS.smile(14)}</button>
         <button class="side-act-btn" type="button" data-act-menu="${escapeHtml(m.id)}" title="More options">${ICONS.more(14)}</button>
       </div>
@@ -1657,8 +1875,9 @@ function renderSidebar(force = false) {
       const online = isPeerOnline(peerPk);
       const typ = state.typing.get(key);
       const isTyp = !!typ && typ.untilMs > Date.now();
+      const typKind = isTyp ? (typ.kind || "composing") : "";
       const updatedAt = lastMsg?.ts || info?.updatedAt || 0;
-      return { key, peerPk, unread, online, isTyp, updatedAt, lastMsg, pinned: !!state.threadMeta.pinned[key] };
+      return { key, peerPk, unread, online, isTyp, typKind, updatedAt, lastMsg, pinned: !!state.threadMeta.pinned[key] };
     })
     .filter((item) => {
       if (state.threadFilter === "unread") return item.unread > 0;
@@ -1670,7 +1889,7 @@ function renderSidebar(force = false) {
   // Signature diff: skip DOM write completely if nothing changed!
   const sig = `${state.mode}|${state.activeThreadKey}|${state.threadFilter}|` + keys.map((k) => {
     const d = k.key !== state.activeThreadKey ? (state.drafts.get(k.key) || "").trim().slice(0, 18) : "";
-    return `${k.key}:${k.unread}:${k.online ? 1 : 0}:${k.isTyp ? 1 : 0}:${k.pinned ? 1 : 0}:${peerDisplayName(k.peerPk)}:${k.lastMsg?.id || ""}:${(k.lastMsg?.text || "").slice(0, 20)}:${d}:${formatRelTime(k.updatedAt)}`;
+    return `${k.key}:${k.unread}:${k.online ? 1 : 0}:${k.typKind}:${k.pinned ? 1 : 0}:${peerDisplayName(k.peerPk)}:${k.lastMsg?.id || ""}:${(k.lastMsg?.text || "").slice(0, 20)}:${d}:${formatRelTime(k.updatedAt)}`;
   }).join(";");
   if (!force && sig === dom.sidebarListSig) return;
   dom.sidebarListSig = sig;
@@ -1700,7 +1919,7 @@ function renderThreadRow(item) {
 
   const draftText = !isActive ? (state.drafts.get(item.key) || "").trim() : "";
   let subHtml = "";
-  if (item.isTyp) subHtml = "typing…";
+  if (item.isTyp) subHtml = item.typKind === "recording" ? "recording audio…" : "typing…";
   else if (draftText) subHtml = `<span class="draft-prefix">Draft:</span> ${escapeHtml(draftText.slice(0, 36))}`;
   else if (item.lastMsg?.text) subHtml = escapeHtml(item.lastMsg.text.slice(0, 42));
   else if (item.lastMsg?.media) subHtml = escapeHtml(`[${item.lastMsg.media.kind}]`);
@@ -1785,7 +2004,7 @@ function renderTopbar() {
   const subEl = $("active-thread-sub");
   subEl.className = `peer-header-sub ${isTyp ? "typing" : (online ? "online" : "")}`;
   subEl.textContent = hasPeer
-    ? (isTyp ? "typing…" : (online ? "Online · E2EE" : (peerBio(peerPk) || "End-to-end encrypted")))
+    ? (isTyp ? (typ.kind === "recording" ? "recording audio…" : "typing…") : (online ? "Online · E2EE" : (peerBio(peerPk) || "End-to-end encrypted")))
     : "Select a chat";
 
   $("btn-voice-call").disabled = !hasPeer;
@@ -1842,7 +2061,7 @@ function renderTyping() {
   const active = !!t && t.untilMs > Date.now();
   const wasOpen = slot.classList.contains("open");
   if (active) {
-    $("typing-label").textContent = `${t.name} is typing`;
+    $("typing-label").textContent = t.kind === "recording" ? `${t.name} is recording audio` : `${t.name} is typing`;
     if (!wasOpen) {
       const near = isNearBottom();
       slot.classList.add("open");
@@ -2241,6 +2460,7 @@ function buildHubItems() {
       { iconHtml: state.mode === "admin" ? ICONS.lock(15) : ICONS.key(15), title: state.mode === "admin" ? "Lock Admin Mode" : "Unlock Admin Inbox", meta: state.mode === "admin" ? "Active" : "Passphrase", kbd: "Ctrl+Shift+A", run: () => { closeHub(); state.mode === "admin" ? lockAdminMode() : openAdminModal(); } },
       { iconHtml: ICONS.plus(15), title: "New Chat with 5ivesaw", meta: "Fresh thread", kbd: "Ctrl+N", run: () => { closeHub(); createNewAdminThread(); } },
       { iconHtml: ICONS.image(15), title: "Shared Media Gallery", meta: "Photos, GIFs, videos", run: () => { closeHub(); openMediaModal(); } },
+      { iconHtml: ICONS.keyboard(15), title: "Keyboard & Mobile Controls", meta: "All shortcuts & gestures", kbd: "Ctrl+/", run: () => { closeHub(); openShortcutsModal(); } },
       { iconHtml: ICONS.shieldCheck(15), title: state.prefs.privacyBlur ? "Disable Cafe Privacy Blur" : "Enable Cafe Privacy Blur", meta: state.prefs.privacyBlur ? "Blurred" : "Off", kbd: "Ctrl+Shift+P", run: () => { closeHub(); togglePrivacyBlur(); } },
       { iconHtml: ICONS.logout(15), title: "Wipe Browser Session", meta: "Cafe safe clear", run: () => { closeHub(); confirmWipeGuest(); } }
     ];
@@ -2377,7 +2597,7 @@ function openAccountModal() {
       state.guest.threads = [{ id: tid, title: `Direct with ${APP_CONFIG.defaultAdminName}`, createdAt: Date.now() }];
       state.guest.activeThreadId = tid;
       saveGuestSession(state.guest);
-      state.messagesByThread.clear(); state.knownThreads.clear();
+      state.messagesByThread.clear(); invalidateThreadSort(); state.knownThreads.clear();
       state.activeThreadKey = ensureKnownThread(APP_CONFIG.adminPubkey, tid, null, Date.now());
       setupSubscriptions(); syncAccountVault(); broadcastLobbyPresence(); renderAll(); closeModal();
       toast(`Signed into "${u}"`);
@@ -2526,14 +2746,14 @@ function openAdminModal() {
 function enterAdminMode() {
   state.mode = "admin"; state.activeThreadKey = null; state.replyTarget = null; state.editingMsg = null;
   clearPendingFile(); state.syncedProfilesTo.clear();
-  state.messagesByThread.clear(); state.knownThreads.clear();
+  state.messagesByThread.clear(); invalidateThreadSort(); state.knownThreads.clear();
   setupSubscriptions(); applyPendingDeepLink(); broadcastLobbyPresence(); renderAll();
 }
 
 function lockAdminMode() {
   state.mode = "guest"; state.admin = null; saveRememberedAdmin(null);
   state.replyTarget = null; state.editingMsg = null; clearPendingFile(); state.syncedProfilesTo.clear();
-  state.messagesByThread.clear(); state.knownThreads.clear();
+  state.messagesByThread.clear(); invalidateThreadSort(); state.knownThreads.clear();
   hydrateGuestCache();
   const tid = state.guest.activeThreadId || state.guest.threads[0].id;
   state.activeThreadKey = ensureKnownThread(APP_CONFIG.adminPubkey, tid, null, Date.now());
@@ -2582,12 +2802,185 @@ function confirmWipeGuest() {
     body.querySelector("#wipe-go").addEventListener("click", () => {
       wipeGuestSession();
       state.guest = loadGuestSession();
-      state.messagesByThread.clear(); state.knownThreads.clear(); state.reactions.clear(); state.syncedProfilesTo.clear();
+      state.messagesByThread.clear(); invalidateThreadSort(); state.knownThreads.clear(); state.reactions.clear(); state.syncedProfilesTo.clear();
       const t = state.guest.threads[0];
       state.activeThreadKey = ensureKnownThread(APP_CONFIG.adminPubkey, t.id, t.title, t.createdAt);
       setupSubscriptions(); renderAll(); closeModal(); toast("Session wiped cleanly");
     });
   });
+}
+
+function openForwardModal(msg) {
+  const targets = [];
+  const seenKeys = new Set();
+  for (const key of getVisibleThreadKeys()) {
+    if (key === msg.threadKey) continue;
+    seenKeys.add(key);
+    const { peerPk } = parseThreadKey(key);
+    targets.push({ key, peerPk, title: state.mode === "admin" ? peerDisplayName(peerPk) : getThreadTitle(key), sub: isPeerOnline(peerPk) ? "Online" : "Conversation" });
+  }
+  const now = Date.now();
+  for (const u of state.onlineLobby.values()) {
+    if (now - u.lastSeen >= 55000 || u.pk === activeIdentity().pk) continue;
+    const key = makeThreadKey(u.pk, u.pk === APP_CONFIG.adminPubkey ? "main" : "dm");
+    if (key === msg.threadKey || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    targets.push({ key, peerPk: u.pk, title: u.name, sub: "Online now" });
+  }
+  const snippet = (msg.text || `[${msg.media?.kind || "Media"}]`).slice(0, 90);
+  const html = `
+    <div class="info-card" style="font-size:12.5px;color:var(--text-secondary)">${escapeHtml(snippet)}</div>
+    ${targets.length
+      ? `<div class="fwd-list">${targets.map((t) => `
+          <button class="fwd-row" data-fwd-key="${escapeHtml(t.key)}" type="button">
+            ${renderAvatarHtml(getAvatarForPubkey(t.peerPk), "sm")}
+            <div style="min-width:0;flex:1">
+              <div style="font-size:13.5px;font-weight:550;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(t.title)}</div>
+              <div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(t.sub)}</div>
+            </div>
+            ${ICONS.forward(15)}
+          </button>`).join("")}</div>`
+      : `<div style="text-align:center;color:var(--text-muted);padding:18px 8px">No other conversations or online users yet.</div>`}`;
+  openModal("Forward Message", html, (body) => {
+    body.querySelectorAll("[data-fwd-key]").forEach((btn) => btn.addEventListener("click", () => {
+      closeModal();
+      forwardMessageToThread(btn.dataset.fwdKey, msg);
+    }));
+  });
+}
+
+function openShortcutsModal() {
+  const html = `
+    <div class="kbd-section">Messaging (Discord &amp; WhatsApp Style)</div>
+    <div class="kbd-list">
+      <div class="kbd-row"><span>Edit last message (press again for earlier)</span><kbd class="kbd-chip">↑</kbd></div>
+      <div class="kbd-row"><span>Instant delete your message (with Undo)</span><kbd class="kbd-chip">Shift + Click</kbd></div>
+      <div class="kbd-row"><span>Reply to message</span><kbd class="kbd-chip">Double-Click</kbd></div>
+      <div class="kbd-row"><span>Mark unread from message</span><kbd class="kbd-chip">Alt + Click</kbd></div>
+      <div class="kbd-row"><span>Message focus loop (E edit · R reply · Del · + · P · F)</span><kbd class="kbd-chip">Alt + ↑ / ↓</kbd></div>
+      <div class="kbd-row"><span>Bold / Italic / Strike / Inline Code</span><kbd class="kbd-chip">Ctrl+B / I / ⇧X / E</kbd></div>
+      <div class="kbd-row"><span>Emoji picker / inline :shortcode:</span><kbd class="kbd-chip">Ctrl+Alt+E · :sob:</kbd></div>
+    </div>
+    <div class="kbd-section">Navigation &amp; Privacy</div>
+    <div class="kbd-list">
+      <div class="kbd-row"><span>Command Hub (search, themes, people)</span><kbd class="kbd-chip">Ctrl + K</kbd></div>
+      <div class="kbd-row"><span>Cafe Privacy Blur (hover to reveal)</span><kbd class="kbd-chip">Ctrl + Shift + P</kbd></div>
+      <div class="kbd-row"><span>Jump next / previous unread chat</span><kbd class="kbd-chip">Alt + Shift + ↑ / ↓</kbd></div>
+      <div class="kbd-row"><span>Jump to oldest unread / Mark chat read</span><kbd class="kbd-chip">Shift+PgUp · Esc</kbd></div>
+      <div class="kbd-row"><span>Toggle unread / mute active chat</span><kbd class="kbd-chip">Ctrl+Shift+U / M</kbd></div>
+      <div class="kbd-row"><span>Find in chat / Switch chats 1–9</span><kbd class="kbd-chip">Ctrl+F · Ctrl+1–9</kbd></div>
+    </div>
+    <div class="kbd-section">Mobile Touch Gestures</div>
+    <div class="kbd-list">
+      <div class="kbd-row"><span>Reply to message</span><kbd class="kbd-chip">Swipe Right / 2× Tap</kbd></div>
+      <div class="kbd-row"><span>Reactions, Edit, Forward, Copy, Unsend</span><kbd class="kbd-chip">Long-Press Bubble</kbd></div>
+      <div class="kbd-row"><span>Open / close chats drawer</span><kbd class="kbd-chip">Swipe From Left Edge</kbd></div>
+    </div>`;
+  openModal("Keyboard & Mobile Controls", html);
+}
+
+// ===================== Mobile Long-Press Action Sheet & Keyboard Focus Loop =====================
+
+function openMobileMessageSheet(m) {
+  if (!m) return;
+  const isOut = m.fromPk === activeIdentity().pk;
+  state.mobileSheetOpen = true;
+  const body = $("mobile-sheet-body");
+  body.innerHTML = `
+    <div class="msheet-react-bar">${QUICK_REACTIONS.map((em) => `<button type="button" data-ms-react="${em}">${em}</button>`).join("")}</div>
+    <div class="msheet-actions">
+      <button class="msheet-item" data-ms="reply" type="button">${ICONS.reply(17)}<span>Reply</span></button>
+      ${isOut && m.text ? `<button class="msheet-item" data-ms="edit" type="button">${ICONS.edit(17)}<span>Edit Message</span></button>` : ""}
+      ${m.text ? `<button class="msheet-item" data-ms="copy" type="button">${ICONS.copy(17)}<span>Copy Text</span></button>` : ""}
+      <button class="msheet-item" data-ms="forward" type="button">${ICONS.forward(17)}<span>Forward</span></button>
+      <button class="msheet-item" data-ms="pin" type="button">${ICONS.pin(17)}<span>Pin in Chat</span></button>
+      <button class="msheet-item" data-ms="save" type="button">${ICONS.bookmark(17)}<span>Save Bookmark</span></button>
+      <button class="msheet-item" data-ms="unread" type="button">${ICONS.mailUnread(17)}<span>Mark Unread Here</span></button>
+      ${isOut ? `<button class="msheet-item danger" data-ms="unsend" type="button">${ICONS.trash(17)}<span>Delete Message</span></button>` : ""}
+    </div>`;
+  $("mobile-sheet-overlay").hidden = false;
+
+  body.querySelectorAll("[data-ms-react]").forEach((b) => b.addEventListener("click", () => { closeMobileSheet(); sendReaction(m.id, b.dataset.msReact); }));
+  body.querySelector('[data-ms="reply"]').addEventListener("click", () => { closeMobileSheet(); triggerReplyToMessage(m); });
+  body.querySelector('[data-ms="edit"]')?.addEventListener("click", () => { closeMobileSheet(); startEditMessage(m); });
+  body.querySelector('[data-ms="copy"]')?.addEventListener("click", () => { closeMobileSheet(); copyText(m.text, "Message copied"); });
+  body.querySelector('[data-ms="forward"]').addEventListener("click", () => { closeMobileSheet(); openForwardModal(m); });
+  body.querySelector('[data-ms="pin"]').addEventListener("click", () => { closeMobileSheet(); pinMessageInThread(state.activeThreadKey, m); });
+  body.querySelector('[data-ms="save"]').addEventListener("click", () => { closeMobileSheet(); toggleSaveMessage(m); });
+  body.querySelector('[data-ms="unread"]').addEventListener("click", () => { closeMobileSheet(); markUnreadFromMessage(state.activeThreadKey, m); });
+  body.querySelector('[data-ms="unsend"]')?.addEventListener("click", () => { closeMobileSheet(); unsendMessage(m.id, { offerUndo: true }); });
+}
+
+function closeMobileSheet() {
+  state.mobileSheetOpen = false;
+  $("mobile-sheet-overlay").hidden = true;
+}
+
+function clearKbFocus() {
+  if (!state.kbFocusedMsgId) return;
+  dom.nodes.get(state.kbFocusedMsgId)?.classList.remove("kb-focused");
+  state.kbFocusedMsgId = null;
+}
+
+function focusKbMessage(dir) {
+  if (!state.activeThreadKey) return;
+  const msgs = getThreadMessages(state.activeThreadKey);
+  if (!msgs.length) return;
+  let idx = state.kbFocusedMsgId ? msgs.findIndex((m) => m.id === state.kbFocusedMsgId) : -1;
+  if (idx < 0) idx = dir < 0 ? msgs.length - 1 : 0;
+  else idx = Math.max(0, Math.min(msgs.length - 1, idx + dir));
+  clearKbFocus();
+  const target = msgs[idx];
+  state.kbFocusedMsgId = target.id;
+  const el = dom.nodes.get(target.id);
+  if (el) {
+    el.classList.add("kb-focused");
+    el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  if (document.activeElement === $("composer-input")) $("composer-input").blur();
+}
+
+function wrapComposerSelection(before, after = before) {
+  const ta = $("composer-input");
+  const s = ta.selectionStart ?? ta.value.length;
+  const e = ta.selectionEnd ?? ta.value.length;
+  const selected = ta.value.slice(s, e);
+  ta.value = ta.value.slice(0, s) + before + selected + after + ta.value.slice(e);
+  ta.focus();
+  if (selected) {
+    ta.selectionStart = s + before.length;
+    ta.selectionEnd = s + before.length + selected.length;
+  } else {
+    ta.selectionStart = ta.selectionEnd = s + before.length;
+  }
+  autoResizeComposer();
+  updateSendButton();
+}
+
+function jumpUnreadThread(dir) {
+  const unreadKeys = getVisibleThreadKeys()
+    .filter((k) => countThreadUnread(k) > 0)
+    .sort((a, b) => {
+      const am = getThreadMessages(a), bm = getThreadMessages(b);
+      return (bm[bm.length - 1]?.ts || 0) - (am[am.length - 1]?.ts || 0);
+    });
+  if (!unreadKeys.length) { toast("All caught up — no unread chats"); return; }
+  const curIdx = unreadKeys.indexOf(state.activeThreadKey);
+  const nextIdx = curIdx < 0 ? 0 : (curIdx + dir + unreadKeys.length) % unreadKeys.length;
+  selectThread(unreadKeys[nextIdx]);
+}
+
+function jumpToOldestUnread() {
+  const divider = $("message-stream").querySelector(".unread-divider");
+  if (divider) {
+    divider.scrollIntoView({ behavior: "smooth", block: "center" });
+    return;
+  }
+  if (state.unreadDividerBeforeId) {
+    jumpToMessage(state.unreadDividerBeforeId);
+    return;
+  }
+  toast("No unread messages in this chat");
 }
 
 // ===================== Custom Right-Click & Three-Dots Message Menu =====================
@@ -2646,12 +3039,14 @@ function openMessageMenu(x, y, m) {
   const html = `
     <div class="pop-emoji-bar">${QUICK_REACTIONS.map((em) => `<button type="button" data-pick-em="${em}">${em}</button>`).join("")}</div>
     <div class="pop-sep"></div>
-    <button class="pop-item" data-c="reply" type="button">${ICONS.reply(14)}<span>Reply</span></button>
-    ${isOut && m.text ? `<button class="pop-item" data-c="edit" type="button">${ICONS.edit(14)}<span>Edit Message</span></button>` : ""}
+    <button class="pop-item" data-c="reply" type="button">${ICONS.reply(14)}<span>Reply</span><span class="pop-kbd">2×Click</span></button>
+    ${isOut && m.text ? `<button class="pop-item" data-c="edit" type="button">${ICONS.edit(14)}<span>Edit Message</span><span class="pop-kbd">↑</span></button>` : ""}
+    <button class="pop-item" data-c="forward" type="button">${ICONS.forward(14)}<span>Forward</span></button>
     <button class="pop-item" data-c="pin" type="button">${ICONS.pin(14)}<span>Pin in Chat</span></button>
     <button class="pop-item" data-c="save" type="button">${ICONS.bookmark(14)}<span>Save Bookmark</span></button>
+    <button class="pop-item" data-c="unread" type="button">${ICONS.mailUnread(14)}<span>Mark Unread</span><span class="pop-kbd">Alt+Click</span></button>
     ${m.text ? `<button class="pop-item" data-c="copy" type="button">${ICONS.copy(14)}<span>Copy Text</span></button>` : ""}
-    ${isOut ? `<div class="pop-sep"></div><button class="pop-item danger" data-c="unsend" type="button">${ICONS.trash(14)}<span>Unsend</span></button>` : ""}`;
+    ${isOut ? `<div class="pop-sep"></div><button class="pop-item danger" data-c="unsend" type="button">${ICONS.trash(14)}<span>Delete</span><span class="pop-kbd">Shift+Click</span></button>` : ""}`;
   showContextMenu(x, y, html, (pop) => {
     pop.querySelectorAll("[data-pick-em]").forEach((b) => b.addEventListener("click", () => { hidePopover(); sendReaction(m.id, b.dataset.pickEm); }));
     pop.querySelector('[data-c="reply"]').addEventListener("click", () => {
@@ -2659,15 +3054,18 @@ function openMessageMenu(x, y, m) {
       triggerReplyToMessage(m);
     });
     pop.querySelector('[data-c="edit"]')?.addEventListener("click", () => { hidePopover(); startEditMessage(m); });
+    pop.querySelector('[data-c="forward"]').addEventListener("click", () => { hidePopover(); openForwardModal(m); });
     pop.querySelector('[data-c="pin"]').addEventListener("click", () => { hidePopover(); pinMessageInThread(state.activeThreadKey, m); });
     pop.querySelector('[data-c="save"]').addEventListener("click", () => { hidePopover(); toggleSaveMessage(m); });
+    pop.querySelector('[data-c="unread"]').addEventListener("click", () => { hidePopover(); markUnreadFromMessage(state.activeThreadKey, m); });
     pop.querySelector('[data-c="copy"]')?.addEventListener("click", () => { hidePopover(); copyText(m.text, "Message copied"); });
-    pop.querySelector('[data-c="unsend"]')?.addEventListener("click", () => { hidePopover(); unsendMessage(m.id); });
+    pop.querySelector('[data-c="unsend"]')?.addEventListener("click", () => { hidePopover(); unsendMessage(m.id, { offerUndo: true }); });
   });
 }
 
 function handleCustomContextMenu(e) {
   e.preventDefault();
+  if (state.mobileSheetOpen) return;
   const x = e.clientX, y = e.clientY;
 
   const editable = e.target.closest("input, textarea");
@@ -2715,10 +3113,12 @@ function handleCustomContextMenu(e) {
     const key = threadEl.dataset.threadKey;
     const { peerPk } = parseThreadKey(key);
     const isPinned = !!state.threadMeta.pinned[key], isMuted = !!state.threadMeta.muted[key];
+    const hasUnread = countThreadUnread(key) > 0;
     showContextMenu(x, y, `
       <button class="pop-item" data-c="vcall" type="button">${ICONS.phone(14)}<span>Voice Call</span></button>
       <button class="pop-item" data-c="vidcall" type="button">${ICONS.video(14)}<span>Video Call</span></button>
       <div class="pop-sep"></div>
+      <button class="pop-item" data-c="unread" type="button">${ICONS.mailUnread(14)}<span>${hasUnread ? "Mark as Read" : "Mark as Unread"}</span></button>
       <button class="pop-item" data-c="pin" type="button">${ICONS.pin(14)}<span>${isPinned ? "Unpin Chat" : "Pin Chat"}</span></button>
       <button class="pop-item" data-c="rename" type="button">${ICONS.edit(14)}<span>Rename</span></button>
       <button class="pop-item" data-c="mute" type="button">${ICONS.bellOff(14)}<span>${isMuted ? "Unmute" : "Mute Alerts"}</span></button>
@@ -2728,6 +3128,7 @@ function handleCustomContextMenu(e) {
       (pop) => {
         pop.querySelector('[data-c="vcall"]').addEventListener("click", () => { hidePopover(); startCallWith(peerPk, false); });
         pop.querySelector('[data-c="vidcall"]').addEventListener("click", () => { hidePopover(); startCallWith(peerPk, true); });
+        pop.querySelector('[data-c="unread"]').addEventListener("click", () => { hidePopover(); toggleThreadUnread(key); });
         pop.querySelector('[data-c="pin"]').addEventListener("click", () => { hidePopover(); togglePinThread(key); });
         pop.querySelector('[data-c="rename"]').addEventListener("click", () => { hidePopover(); openRenameModal(key); });
         pop.querySelector('[data-c="mute"]').addEventListener("click", () => { hidePopover(); if (state.threadMeta.muted[key]) delete state.threadMeta.muted[key]; else state.threadMeta.muted[key] = true; saveThreadMeta(state.threadMeta); toast(state.threadMeta.muted[key] ? "Muted" : "Unmuted"); });
@@ -2764,6 +3165,7 @@ function handleCustomContextMenu(e) {
     <button class="pop-item" data-c="new" type="button">${ICONS.plus(14)}<span>New Chat</span><span class="pop-kbd">Ctrl+N</span></button>
     <button class="pop-item" data-c="themes" type="button">${ICONS.palette(14)}<span>Switch Theme</span><span class="pop-kbd">Ctrl+T</span></button>
     <button class="pop-item" data-c="find" type="button">${ICONS.search(14)}<span>Find in Chat</span><span class="pop-kbd">Ctrl+F</span></button>
+    <button class="pop-item" data-c="keys" type="button">${ICONS.keyboard(14)}<span>Controls &amp; Shortcuts</span><span class="pop-kbd">Ctrl+/</span></button>
     <div class="pop-sep"></div>
     <button class="pop-item" data-c="relays" type="button">${ICONS.refresh(14)}<span>Reconnect Relays</span></button>`,
     (pop) => {
@@ -2772,6 +3174,7 @@ function handleCustomContextMenu(e) {
       pop.querySelector('[data-c="new"]').addEventListener("click", () => { hidePopover(); createNewAdminThread(); });
       pop.querySelector('[data-c="themes"]').addEventListener("click", () => { hidePopover(); openThemesModal(); });
       pop.querySelector('[data-c="find"]').addEventListener("click", () => { hidePopover(); openInchatSearch(); });
+      pop.querySelector('[data-c="keys"]').addEventListener("click", () => { hidePopover(); openShortcutsModal(); });
       pop.querySelector('[data-c="relays"]').addEventListener("click", () => { hidePopover(); pool.reconnectNow(); toast("Reconnecting relays…"); });
     });
 }
@@ -3007,10 +3410,28 @@ function applyPendingDeepLink() {
 
 function openMobileSidebar() { $("app").classList.add("mobile-sidebar-open"); $("sidebar-backdrop").hidden = false; }
 function closeMobileSidebar() { $("app").classList.remove("mobile-sidebar-open"); $("sidebar-backdrop").hidden = true; }
-function autoResizeComposer() {
+
+// Zero-reflow composer auto-resize (single-line fast path + rAF batched multi-line measure!)
+let lastComposerHeight = 34;
+let composerResizeRaf = null;
+function autoResizeComposer(force = false) {
   const ta = $("composer-input");
-  ta.style.height = "auto";
-  ta.style.height = Math.min(160, Math.max(34, ta.scrollHeight)) + "px";
+  const val = ta.value;
+  if (!force && lastComposerHeight === 34 && !val.includes("\n") && val.length < 44) return;
+  if (composerResizeRaf !== null && !force) return;
+  const run = () => {
+    composerResizeRaf = null;
+    ta.style.height = "34px";
+    const nextH = Math.min(160, Math.max(34, ta.scrollHeight));
+    if (nextH !== lastComposerHeight || force) {
+      lastComposerHeight = nextH;
+      ta.style.height = nextH + "px";
+    } else {
+      ta.style.height = lastComposerHeight + "px";
+    }
+  };
+  if (force) run();
+  else composerResizeRaf = requestAnimationFrame(run);
 }
 function updateSendButton() {
   $("btn-send").disabled = state.uploadingMedia || (!$("composer-input").value.trim() && !state.pendingFile);
@@ -3116,10 +3537,35 @@ function wireEvents() {
   $("btn-call-minimize").addEventListener("click", () => callMgr.toggleMinimize());
   $("call-mini-expand").addEventListener("click", () => callMgr.toggleMinimize());
 
-  // Message Stream delegated clicks
+  // Message Stream delegated clicks (includes Discord Shift+Click delete & Alt+Click mark unread!)
   $("message-stream").addEventListener("click", (e) => {
     const retryBtn = e.target.closest("[data-retry-msg]");
     if (retryBtn) { retryMessageSend(retryBtn.dataset.retryMsg, false); return; }
+
+    const quickDel = e.target.closest("[data-act-quick-del]");
+    if (quickDel) { unsendMessage(quickDel.dataset.actQuickDel, { offerUndo: true }); return; }
+
+    // Discord Shift+Click on your own message bubble -> instant delete (with Undo toast!)
+    if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const row = e.target.closest(".msg-row.outgoing[data-msg-id]");
+      if (row && !e.target.closest("a, button, input")) {
+        e.preventDefault();
+        window.getSelection?.()?.removeAllRanges?.();
+        unsendMessage(row.dataset.msgId, { offerUndo: true });
+        return;
+      }
+    }
+
+    // Discord Alt+Click on any message -> mark unread from this message!
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      const row = e.target.closest(".msg-row[data-msg-id]");
+      if (row && state.activeThreadKey) {
+        const m = state.messagesByThread.get(state.activeThreadKey)?.get(row.dataset.msgId);
+        if (m) { e.preventDefault(); markUnreadFromMessage(state.activeThreadKey, m); return; }
+      }
+    }
+
+    if (state.kbFocusedMsgId) clearKbFocus();
 
     const copyCode = e.target.closest("[data-copy-code]");
     if (copyCode) { copyText(copyCode.dataset.copyCode, "Code copied"); copyCode.textContent = "Copied"; setTimeout(() => { copyCode.textContent = "Copy"; }, 1200); return; }
@@ -3205,7 +3651,7 @@ function wireEvents() {
     }
   });
 
-  // Mobile double-tap & horizontal swipe-right-to-reply (1:1 tracking + smooth spring snapback)
+  // Mobile Long-Press Action Sheet, Double-Tap & Swipe-Right-to-Reply (1:1 tracking + visual indicator + haptic)
   let touchGesture = null;
   let lastTap = { msgId: null, time: 0 };
   $("message-stream").addEventListener("touchstart", (e) => {
@@ -3214,16 +3660,28 @@ function wireEvents() {
     const row = e.target.closest(".msg-row[data-msg-id]");
     if (!row) { touchGesture = null; return; }
     const t = e.touches[0];
-    touchGesture = {
+    const g = {
       row,
       cluster: row.querySelector(".msg-cluster"),
+      ind: row.querySelector(".msg-swipe-ind"),
       msgId: row.dataset.msgId,
       startX: t.clientX,
       startY: t.clientY,
       dx: 0,
       swiping: false,
-      moved: false
+      moved: false,
+      hapticFired: false,
+      longPressed: false,
+      longTimer: null
     };
+    g.longTimer = setTimeout(() => {
+      if (!touchGesture || touchGesture !== g || g.moved || g.swiping) return;
+      g.longPressed = true;
+      navigator.vibrate?.(15);
+      const m = state.activeThreadKey ? state.messagesByThread.get(state.activeThreadKey)?.get(g.msgId) : null;
+      if (m) openMobileMessageSheet(m);
+    }, 420);
+    touchGesture = g;
   }, { passive: true });
 
   $("message-stream").addEventListener("touchmove", (e) => {
@@ -3231,12 +3689,17 @@ function wireEvents() {
     const t = e.touches[0];
     const dx = t.clientX - touchGesture.startX;
     const dy = t.clientY - touchGesture.startY;
-    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) touchGesture.moved = true;
+    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+      touchGesture.moved = true;
+      if (touchGesture.longTimer) { clearTimeout(touchGesture.longTimer); touchGesture.longTimer = null; }
+    }
+    if (touchGesture.longPressed) return;
     if (!touchGesture.swiping) {
       if (dx > 12 && dx > Math.abs(dy) * 1.35) {
         touchGesture.swiping = true;
         touchGesture.row.classList.add("swiping");
       } else if (Math.abs(dy) > 12) {
+        if (touchGesture.longTimer) clearTimeout(touchGesture.longTimer);
         touchGesture = null;
         return;
       }
@@ -3245,6 +3708,15 @@ function wireEvents() {
       touchGesture.dx = Math.max(0, dx);
       const damped = Math.min(68, touchGesture.dx * 0.62);
       touchGesture.cluster.style.transform = `translateX(${damped}px)`;
+      if (touchGesture.ind) {
+        const prog = Math.min(1, touchGesture.dx / 52);
+        touchGesture.ind.style.opacity = String(prog);
+        touchGesture.ind.style.transform = `scale(${(0.6 + prog * 0.45).toFixed(2)})`;
+      }
+      if (touchGesture.dx >= 52 && !touchGesture.hapticFired) {
+        touchGesture.hapticFired = true;
+        navigator.vibrate?.(10);
+      }
     }
   }, { passive: true });
 
@@ -3252,15 +3724,15 @@ function wireEvents() {
     if (!touchGesture) return;
     const g = touchGesture;
     touchGesture = null;
+    if (g.longTimer) { clearTimeout(g.longTimer); g.longTimer = null; }
+    if (g.longPressed) return;
     if (g.swiping) {
       g.row.classList.remove("swiping");
       if (g.cluster) g.cluster.style.transform = "";
+      if (g.ind) { g.ind.style.opacity = ""; g.ind.style.transform = ""; }
       if (!cancelled && g.dx >= 52 && state.activeThreadKey) {
         const m = state.messagesByThread.get(state.activeThreadKey)?.get(g.msgId);
-        if (m) {
-          navigator.vibrate?.(12);
-          triggerReplyToMessage(m);
-        }
+        if (m) triggerReplyToMessage(m);
       }
       return;
     }
@@ -3278,30 +3750,80 @@ function wireEvents() {
   $("message-stream").addEventListener("touchend", () => finishTouchGesture(false), { passive: true });
   $("message-stream").addEventListener("touchcancel", () => finishTouchGesture(true), { passive: true });
 
+  // Mobile Edge-Swipe from Left to Open Sidebar & Swipe-Left to Close Sidebar
+  let edgeSwipe = null;
+  document.addEventListener("touchstart", (e) => {
+    if (window.innerWidth > 820 || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const isOpen = $("app").classList.contains("mobile-sidebar-open");
+    if (!isOpen && t.clientX < 26) {
+      edgeSwipe = { mode: "open", x: t.clientX, y: t.clientY };
+    } else if (isOpen) {
+      edgeSwipe = { mode: "close", x: t.clientX, y: t.clientY };
+    }
+  }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    if (!edgeSwipe || !e.changedTouches.length) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - edgeSwipe.x;
+    const dy = Math.abs(t.clientY - edgeSwipe.y);
+    if (edgeSwipe.mode === "open" && dx > 48 && dy < 60) openMobileSidebar();
+    else if (edgeSwipe.mode === "close" && dx < -48 && dy < 60) closeMobileSidebar();
+    edgeSwipe = null;
+  }, { passive: true });
+
+  // Mobile Action Sheet backdrop dismiss
+  $("mobile-sheet-overlay").addEventListener("click", (e) => {
+    if (e.target === $("mobile-sheet-overlay")) closeMobileSheet();
+  });
+
+  // Mobile Virtual Keyboard visualViewport sync (keeps composer glued cleanly above iOS/Android keyboard!)
+  if (window.visualViewport) {
+    const syncVv = () => {
+      document.documentElement.style.setProperty("--vvh", `${Math.round(window.visualViewport.height)}px`);
+      if (isNearBottom()) scrollToBottom(true);
+    };
+    window.visualViewport.addEventListener("resize", syncVv, { passive: true });
+  }
+
   // Cancel programmatic scroll glide immediately when the user scrolls manually
   $("message-scroll").addEventListener("wheel", cancelSmoothScroll, { passive: true });
   $("message-scroll").addEventListener("touchstart", cancelSmoothScroll, { passive: true });
   $("message-scroll").addEventListener("pointerdown", cancelSmoothScroll, { passive: true });
 
+  // Passive rAF-gated scroll listener (zero per-pixel layout thrash!)
+  let scrollTickPending = false;
   $("message-scroll").addEventListener("scroll", () => {
-    if (isNearBottom()) { state.unreadWhileScrolled = 0; if (state.activeThreadKey) markThreadRead(state.activeThreadKey, true); }
-    updateScrollButton();
-  });
+    if (scrollTickPending) return;
+    scrollTickPending = true;
+    requestAnimationFrame(() => {
+      scrollTickPending = false;
+      if (isNearBottom()) { state.unreadWhileScrolled = 0; if (state.activeThreadKey) markThreadRead(state.activeThreadKey, true); }
+      updateScrollButton();
+    });
+  }, { passive: true });
   $("btn-scroll-bottom").addEventListener("click", () => scrollToBottom(false));
 
-  // Composer + :shortcode: autocomplete + Emoji Picker
+  // Composer + :shortcode: autocomplete + Formatting Hotkeys + Up-Arrow Edit + Baileys Presence
   const input = $("composer-input");
   input.addEventListener("input", () => {
     autoResizeComposer();
     updateSendButton();
     updateShortcodeAutocomplete();
-    if (input.value.trim() && Date.now() - state.lastTypingSentAt > 2200 && state.activeThreadKey) {
+    const hasText = input.value.trim().length > 0;
+    if (hasText && Date.now() - state.lastTypingSentAt > 2500 && state.activeThreadKey) {
       state.lastTypingSentAt = Date.now();
-      sendThreadEphemeral(state.activeThreadKey, { type: "typing" });
+      sendThreadEphemeral(state.activeThreadKey, { type: "typing", state: "composing" });
+    } else if (!hasText) {
+      if (state.lastTypingSentAt && state.activeThreadKey) {
+        state.lastTypingSentAt = 0;
+        sendThreadEphemeral(state.activeThreadKey, { type: "typing", state: "paused" });
+      }
+      tryAutoApplyPendingUpdate();
     }
-    if (!input.value.trim()) tryAutoApplyPendingUpdate();
   });
   input.addEventListener("keydown", (e) => {
+    const mod = e.ctrlKey || e.metaKey;
     if (state.shortcodeActive) {
       const sc = state.shortcodeActive;
       if (e.key === "ArrowDown") { e.preventDefault(); sc.idx = (sc.idx + 1) % sc.matches.length; renderShortcodePopup(); return; }
@@ -3309,14 +3831,34 @@ function wireEvents() {
       if (e.key === "Tab" || e.key === "Enter") { e.preventDefault(); applyShortcodeSelection(sc.idx); return; }
       if (e.key === "Escape") { e.preventDefault(); closeShortcodePopup(); return; }
     }
+    // Discord & WhatsApp Composer Formatting Hotkeys
+    if (mod && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === "b" && !e.shiftKey) { e.preventDefault(); wrapComposerSelection("**"); return; }
+      if (k === "i" && !e.shiftKey) { e.preventDefault(); wrapComposerSelection("*"); return; }
+      if (k === "x" && e.shiftKey) { e.preventDefault(); wrapComposerSelection("~~"); return; }
+      if (k === "e" && !e.shiftKey) { e.preventDefault(); wrapComposerSelection("`"); return; }
+    }
     if (e.key === "Enter" && !e.shiftKey && state.prefs.enterToSend) {
       e.preventDefault();
       sendMessage();
-    } else if (e.key === "ArrowUp" && !input.value && !state.editingMsg && state.activeThreadKey) {
-      const msgs = getThreadMessages(state.activeThreadKey);
-      const myPk = activeIdentity().pk;
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].fromPk === myPk && msgs[i].text) { e.preventDefault(); startEditMessage(msgs[i]); break; }
+      return;
+    }
+    // Up-Arrow Edit: works on empty composer OR cycles earlier own messages while editing!
+    if (e.key === "ArrowUp" && !mod && !e.altKey && state.activeThreadKey) {
+      const isEmpty = !input.value.trim();
+      const atStartWhileEditing = !!state.editingMsg && ((input.selectionStart === 0 && input.selectionEnd === 0) || e.shiftKey);
+      if (isEmpty || atStartWhileEditing) {
+        if (editPreviousOwnMessage()) { e.preventDefault(); return; }
+      }
+    }
+    // Tab from empty composer enters Discord keyboard message focus mode!
+    if (e.key === "Tab" && !e.shiftKey && !input.value.trim() && !state.editingMsg) {
+      const msgs = state.activeThreadKey ? getThreadMessages(state.activeThreadKey) : [];
+      if (msgs.length) {
+        e.preventDefault();
+        focusKbMessage(-1);
+        return;
       }
     }
   });
@@ -3369,7 +3911,12 @@ function wireEvents() {
   $("btn-clear-reply").addEventListener("click", () => { state.replyTarget = null; renderStaging(); });
   $("btn-clear-media").addEventListener("click", () => { clearPendingFile(); renderStaging(); updateSendButton(); });
 
-  // Voice Note Recorder
+  // Voice Note Recorder (with Baileys-style live "recording audio…" presence!)
+  let recPresenceTimer = null;
+  const stopRecPresence = () => {
+    if (recPresenceTimer) { clearInterval(recPresenceTimer); recPresenceTimer = null; }
+    if (state.activeThreadKey) sendThreadEphemeral(state.activeThreadKey, { type: "typing", state: "paused" });
+  };
   $("btn-voice-rec").addEventListener("click", async () => {
     if (voiceRec.recording) return;
     try {
@@ -3380,6 +3927,12 @@ function wireEvents() {
         onLevel: (lv) => bars.forEach((b) => { b.style.height = `${Math.max(4, Math.round(4 + lv * 18 * (0.4 + Math.random() * 0.8)))}px`; }),
         onTick: (sec) => { $("voice-rec-timer").textContent = formatDuration(sec); }
       });
+      if (state.activeThreadKey) {
+        sendThreadEphemeral(state.activeThreadKey, { type: "typing", state: "recording" });
+        recPresenceTimer = setInterval(() => {
+          if (state.activeThreadKey && voiceRec.recording) sendThreadEphemeral(state.activeThreadKey, { type: "typing", state: "recording" });
+        }, 3000);
+      }
     } catch {
       $("voice-rec-bar").hidden = true;
       $("btn-voice-rec").classList.remove("recording");
@@ -3387,11 +3940,13 @@ function wireEvents() {
     }
   });
   $("btn-voice-cancel").addEventListener("click", async () => {
+    stopRecPresence();
     await voiceRec.stop(true);
     $("voice-rec-bar").hidden = true;
     $("btn-voice-rec").classList.remove("recording");
   });
   $("btn-voice-send").addEventListener("click", async () => {
+    stopRecPresence();
     const rec = await voiceRec.stop(false);
     $("voice-rec-bar").hidden = true;
     $("btn-voice-rec").classList.remove("recording");
@@ -3457,11 +4012,26 @@ function wireEvents() {
     if (state.shortcodeActive && !inEl("shortcode-popup") && !inEl("composer-input")) closeShortcodePopup();
   });
 
-  // Global Hotkeys + Type-Anywhere Auto-Focus!
+  // Track Shift hold for Discord instant-delete visual cue
+  document.addEventListener("keyup", (e) => {
+    if (e.key === "Shift") document.documentElement.classList.remove("shift-held");
+  });
+  window.addEventListener("blur", () => {
+    document.documentElement.classList.remove("shift-held");
+  });
+
+  // Global Hotkeys (Discord + WhatsApp + WhatRust) + Type-Anywhere Auto-Focus!
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Shift") document.documentElement.classList.add("shift-held");
+
     const mod = e.ctrlKey || e.metaKey;
+    const el = document.activeElement;
+    const inEditable = !!(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable));
+    const overlayOpen = !$("modal-overlay").hidden || !$("lightbox").hidden || state.hubOpen || state.mobileSheetOpen;
+
     if (e.key === "Escape") {
       if (!$("lightbox").hidden) { closeLightbox(); return; }
+      if (state.mobileSheetOpen) { closeMobileSheet(); return; }
       if (!$("popover-menu").hidden) { hidePopover(); return; }
       if (state.emojiOpen) { closeEmojiPicker(); return; }
       if (state.shortcodeActive) { closeShortcodePopup(); return; }
@@ -3469,21 +4039,41 @@ function wireEvents() {
       if (!$("modal-overlay").hidden) { closeModal(); return; }
       if (state.inchatOpen) { closeInchatSearch(); return; }
       if (state.editingMsg) { cancelEdit(); return; }
+      if (state.replyTarget) { state.replyTarget = null; renderStaging(); return; }
+      if (state.kbFocusedMsgId) { clearKbFocus(); return; }
+      if (state.activeThreadKey) {
+        markThreadRead(state.activeThreadKey, true);
+        scrollToBottom(false);
+      }
+      return;
     }
+
     if (state.hubOpen) {
       if (e.key === "ArrowDown") { e.preventDefault(); state.hubIndex = (state.hubIndex + 1) % Math.max(1, state.hubItems.length); renderHubItems(); return; }
       if (e.key === "ArrowUp") { e.preventDefault(); state.hubIndex = (state.hubIndex - 1 + Math.max(1, state.hubItems.length)) % Math.max(1, state.hubItems.length); renderHubItems(); return; }
       if (e.key === "Enter") { e.preventDefault(); state.hubItems[state.hubIndex]?.run?.(); return; }
       return;
     }
+
+    if (mod && e.key === "/") { e.preventDefault(); openShortcutsModal(); return; }
     if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); openHub("quick"); return; }
     if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); openInchatSearch(); return; }
+    if (mod && e.altKey && e.key.toLowerCase() === "e") { e.preventDefault(); toggleEmojiPicker(); return; }
     if (mod && e.shiftKey && e.key.toLowerCase() === "a") { e.preventDefault(); state.mode === "admin" ? lockAdminMode() : openAdminModal(); return; }
     if (mod && e.shiftKey && e.key.toLowerCase() === "p") { e.preventDefault(); togglePrivacyBlur(); return; }
-    if (mod && !e.shiftKey && e.key.toLowerCase() === "b") { e.preventDefault(); state.prefs.sidebarCollapsed = !state.prefs.sidebarCollapsed; savePrefs(state.prefs); applyPrefsToDom(); return; }
-    if (mod && !e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); createNewAdminThread(); return; }
-    if (mod && !e.shiftKey && e.key.toLowerCase() === "p") { e.preventDefault(); openProfileModal(); return; }
-    if (mod && !e.shiftKey && e.key.toLowerCase() === "t") { e.preventDefault(); openHub("themes"); return; }
+    if (mod && e.shiftKey && e.key.toLowerCase() === "u" && state.activeThreadKey) { e.preventDefault(); toggleThreadUnread(state.activeThreadKey); return; }
+    if (mod && e.shiftKey && e.key.toLowerCase() === "m" && state.activeThreadKey) {
+      e.preventDefault();
+      if (state.threadMeta.muted[state.activeThreadKey]) delete state.threadMeta.muted[state.activeThreadKey];
+      else state.threadMeta.muted[state.activeThreadKey] = true;
+      saveThreadMeta(state.threadMeta);
+      toast(state.threadMeta.muted[state.activeThreadKey] ? "Chat muted" : "Chat unmuted");
+      return;
+    }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b" && !inEditable) { e.preventDefault(); state.prefs.sidebarCollapsed = !state.prefs.sidebarCollapsed; savePrefs(state.prefs); applyPrefsToDom(); return; }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") { e.preventDefault(); createNewAdminThread(); return; }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") { e.preventDefault(); openProfileModal(); return; }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "t") { e.preventDefault(); openHub("themes"); return; }
     if (mod && /^[1-9]$/.test(e.key)) {
       const keys = getVisibleThreadKeys().sort((a, b) => {
         const am = getThreadMessages(a), bm = getThreadMessages(b);
@@ -3493,16 +4083,63 @@ function wireEvents() {
       if (target) { e.preventDefault(); selectThread(target); return; }
     }
 
+    // Discord Chat Navigation Hotkeys
+    if (!overlayOpen && e.altKey && e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      jumpUnreadThread(e.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if (!overlayOpen && e.shiftKey && e.key === "PageUp") {
+      e.preventDefault();
+      jumpToOldestUnread();
+      return;
+    }
+
+    // Discord Message Focus Navigation (Alt + Up / Down)
+    if (!overlayOpen && e.altKey && !e.shiftKey && !mod && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      focusKbMessage(e.key === "ArrowUp" ? -1 : 1);
+      return;
+    }
+
+    // Keyboard Message Focus Single-Key Actions (E edit, R reply, Backspace/Delete unsend, + react, P pin, C copy, F forward, Alt+Enter unread)
+    if (!overlayOpen && !inEditable && state.kbFocusedMsgId && state.activeThreadKey) {
+      const m = state.messagesByThread.get(state.activeThreadKey)?.get(state.kbFocusedMsgId);
+      if (m) {
+        if (e.key === "ArrowUp") { e.preventDefault(); focusKbMessage(-1); return; }
+        if (e.key === "ArrowDown") { e.preventDefault(); focusKbMessage(1); return; }
+        if (e.key.toLowerCase() === "e" && !mod && m.fromPk === activeIdentity().pk && m.text) { e.preventDefault(); startEditMessage(m); return; }
+        if (e.key.toLowerCase() === "r" && !mod) { e.preventDefault(); clearKbFocus(); triggerReplyToMessage(m); return; }
+        if ((e.key === "Backspace" || e.key === "Delete") && m.fromPk === activeIdentity().pk) { e.preventDefault(); unsendMessage(m.id, { offerUndo: true }); return; }
+        if (e.key.toLowerCase() === "p" && !mod) { e.preventDefault(); pinMessageInThread(state.activeThreadKey, m); return; }
+        if (e.key.toLowerCase() === "c" && !mod && m.text) { e.preventDefault(); copyText(m.text, "Message copied"); return; }
+        if (e.key.toLowerCase() === "f" && !mod) { e.preventDefault(); openForwardModal(m); return; }
+        if (e.key === "+" || e.key === "=") {
+          e.preventDefault();
+          const rect = dom.nodes.get(m.id)?.getBoundingClientRect();
+          if (rect) {
+            showContextMenu(rect.left + 20, rect.top, `<div class="pop-emoji-bar">${QUICK_REACTIONS.map((em) => `<button type="button" data-pick-em="${em}">${em}</button>`).join("")}</div>`, (pop) => {
+              pop.querySelectorAll("[data-pick-em]").forEach((b) => b.addEventListener("click", () => { hidePopover(); sendReaction(m.id, b.dataset.pickEm); }));
+            });
+          }
+          return;
+        }
+        if (e.altKey && e.key === "Enter") { e.preventDefault(); markUnreadFromMessage(state.activeThreadKey, m); return; }
+      }
+    }
+
+    // Global Up-Arrow to Edit Last Own Message (works EVEN IF composer isn't focused!)
+    if (!overlayOpen && !inEditable && e.key === "ArrowUp" && !mod && !e.altKey && !input.value.trim()) {
+      if (editPreviousOwnMessage()) { e.preventDefault(); return; }
+    }
+
     // Type-Anywhere Auto-Focus: press any printable key without clicking the chat box!
     if (
       !mod && !e.altKey && e.key.length === 1 &&
-      $("modal-overlay").hidden && $("lightbox").hidden && !state.hubOpen && !state.inchatOpen && !state.emojiOpen
+      !overlayOpen && !state.inchatOpen && !state.emojiOpen && !inEditable
     ) {
-      const el = document.activeElement;
-      const inEditable = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-      if (!inEditable) {
-        input.focus();
-      }
+      clearKbFocus();
+      input.focus();
     }
   });
 
@@ -3510,10 +4147,16 @@ function wireEvents() {
     if (document.visibilityState === "visible") {
       if (state.activeThreadKey && isNearBottom()) markThreadRead(state.activeThreadKey, true);
       checkForAppUpdate();
+    } else {
+      flushLocalCacheNow();
     }
   });
+  window.addEventListener("pagehide", flushLocalCacheNow);
   window.addEventListener("online", () => { pool.reconnectNow(); checkForAppUpdate(); });
-  window.addEventListener("beforeunload", () => { if (state.callState.status !== "idle") callMgr.endCall(true); });
+  window.addEventListener("beforeunload", () => {
+    flushLocalCacheNow();
+    if (state.callState.status !== "idle") callMgr.endCall(true);
+  });
   window.addEventListener("hashchange", () => {
     parseInitialHash();
     if (state.mode === "admin" && state.admin) { applyPendingDeepLink(); renderAll(); }

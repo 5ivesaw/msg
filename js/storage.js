@@ -1,6 +1,6 @@
 // Local session persistence, portable accounts, friends, saved messages, themes, and image compression
 
-import { generateKeypair, randomId } from "./crypto.js?v=3003";
+import { generateKeypair, randomId } from "./crypto.js?v=3004";
 
 const KEYS = {
   guest: "5msg_guest_v2",

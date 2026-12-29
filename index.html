@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111520'/%3E%3Cpath d='M16 6l2.3 7L25 15.3l-6.7 2.3L16 24.5l-2.3-6.9L7 15.3l6.7-2.3z' fill='%236d8dff'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="styles.css?v=3003" />
+  <link rel="stylesheet" href="styles.css?v=3004" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -361,7 +361,7 @@
 
             <!-- Compact Composer Footer -->
             <div class="composer-footer">
-              <span class="footer-note" id="footer-note">E2EE · Type anywhere to message · Paste images, GIFs &amp; videos · Right-click for menu</span>
+              <span class="footer-note" id="footer-note">E2EE · ↑ edit · Shift+Click delete · Double-click reply · Ctrl+/ shortcuts</span>
               <button id="btn-control-hub" class="hub-trigger" type="button" title="Open Command Hub (Ctrl+K)">
                 <span id="hub-trigger-dot" class="hub-dot"></span>
                 <span id="hub-trigger-label">Live 0/6</span>
@@ -540,6 +540,14 @@
   <!-- Custom Right-Click & Context Menu -->
   <div id="popover-menu" class="popover-menu" hidden></div>
 
+  <!-- Native-feeling Mobile Long-Press Action Sheet -->
+  <div id="mobile-sheet-overlay" class="mobile-sheet-overlay" hidden>
+    <div id="mobile-sheet" class="mobile-sheet" role="dialog" aria-modal="true">
+      <div class="mobile-sheet-handle"></div>
+      <div id="mobile-sheet-body"></div>
+    </div>
+  </div>
+
   <!-- Lightbox -->
   <div id="lightbox" class="lightbox" hidden>
     <div id="lightbox-stage" class="lightbox-stage"></div>
@@ -549,6 +557,6 @@
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="js/app.js?v=3003"></script>
+  <script type="module" src="js/app.js?v=3004"></script>
 </body>
 </html>
